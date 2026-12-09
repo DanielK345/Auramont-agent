@@ -22,29 +22,31 @@ Hạ tầng AWS ghi ở mục Hạ tầng. Phần mở rộng (data pipeline, mo
 
 Các việc nhỏ, làm trước mọi nâng cấp khác: bốn lỗi ở kênh khách và câu trả lời, và bốn việc về retrieval (hybrid search và rerank đang tắt trên production).
 
-- [ ] **Cổng giá và điều kiện chuyển Sale trên kênh khách** (S-M).
+- [x] **Cổng giá và điều kiện chuyển Sale trên kênh khách** (S-M).
   - Hai nhánh của `if result.requires_hitl` trong [customer_chat.py](../backend/routers/customer_chat.py) giống hệt nhau, nên giá và cam kết đi thẳng tới khách. Docstring của hàm đã mô tả đúng hành vi mong muốn, chỉ có code là sai.
   - `needs_human_handoff` trong [intent.py](../backend/ai/intent.py) chỉ chuyển Sale khi khách đòi gặp người hoặc đang bực bội. Câu hỏi giá chi tiết, đặt lịch đang được coi là tự phục vụ.
   - Xong khi:
     - Khách chỉ thấy khoảng giá tham khảo kèm ngày tài liệu.
     - Giá từng căn, chiết khấu, giữ căn, đặt cọc, đặt lịch, phương án vay: khách đã đăng ký thì vào hàng đợi Live Inbox, khách vãng lai thì được mời đăng ký.
     - Có test cho từng điều kiện và cho cả hai loại khách.
-- [ ] **Trang đăng nhập dùng được cho khách** (S). [Login.tsx](../frontend/src/routes/sale/Login.tsx) ghi "Dùng tài khoản nội bộ Sale hoặc Admin", placeholder là `admin`, nên khách quay lại không biết đăng nhập ở đâu. Popup trong chat ([RegisterGateModal.tsx](../frontend/src/components/RegisterGateModal.tsx)) đã đúng, giữ nguyên.
+- [x] **Trang đăng nhập dùng được cho khách** (S). [Login.tsx](../frontend/src/routes/sale/Login.tsx) ghi "Dùng tài khoản nội bộ Sale hoặc Admin", placeholder là `admin`, nên khách quay lại không biết đăng nhập ở đâu. Popup trong chat ([RegisterGateModal.tsx](../frontend/src/components/RegisterGateModal.tsx)) đã đúng, giữ nguyên.
   - Xong khi: trang dùng chữ chung cho mọi người dùng, có link "Chưa có tài khoản? Đăng ký" sang `/register`, và khách đăng nhập xong vào được chat có lịch sử.
-- [ ] **Ảnh khớp chặt** (S). Khi không khớp, [answer_images_service.py](../backend/services/chat/answer_images_service.py) trả cả thư viện ảnh.
+- [x] **Ảnh khớp chặt** (S). Khi không khớp, [answer_images_service.py](../backend/services/chat/answer_images_service.py) trả cả thư viện ảnh.
   - Xong khi: chỉ trả ảnh đúng dự án, tòa, loại căn, loại ảnh. Không có ảnh đúng thì nói rõ và đề xuất ảnh gần nhất. Mỗi ảnh có chú thích.
-- [ ] **Câu báo thiếu dữ liệu theo mẫu mức C** (S). Thay câu cố định "Không đủ thông tin, liên hệ Admin." trong [agent_pipeline.py](../backend/services/chat/agent_pipeline.py).
+- [x] **Câu báo thiếu dữ liệu theo mẫu mức C** (S). Thay câu cố định "Không đủ thông tin, liên hệ Admin." trong [agent_pipeline.py](../backend/services/chat/agent_pipeline.py).
   - Xong khi: câu trả lời gồm phần đã có nguồn, phần còn thiếu và 2-3 lựa chọn tiếp theo. Với Sale thì nêu đích danh tài liệu còn thiếu.
 
 **Retrieval: hybrid search và rerank.** Trong [config.py](../backend/core/config.py), `hybrid_search_enabled` và `rerank_enabled` mặc định là `False`, và [render.yaml](../render.yaml) không khai báo hai biến này. Vì vậy production đang chạy tìm kiếm dense thuần, cộng heuristic ưu tiên mã căn, trong khi README mô tả hệ thống là hybrid + rerank.
 
-- [ ] **Sửa lỗi bỏ qua rerank trong im lặng** (S). Ở [rag_service.py](../backend/services/chat/rag_service.py), hàm `_rerank` khi có `RERANK_ENABLED=true` nhưng thiếu `COHERE_API_KEY` thì rơi vào nhánh heuristic với `degraded=False`, nên trace trông như bình thường.
+- [x] **Sửa lỗi bỏ qua rerank trong im lặng** (S). Ở [rag_service.py](../backend/services/chat/rag_service.py), hàm `_rerank` khi có `RERANK_ENABLED=true` nhưng thiếu `COHERE_API_KEY` thì rơi vào nhánh heuristic với `degraded=False`, nên trace trông như bình thường.
   - Xong khi: thiếu key thì có cảnh báo lúc khởi động, trace ghi `degraded=True`, và có test cho trường hợp này.
-- [ ] **Khai báo rõ cờ retrieval trong cấu hình deploy** (S). Ghi `HYBRID_SEARCH_ENABLED` và `RERANK_ENABLED` trong [render.yaml](../render.yaml), sau này trong cấu hình AWS, không dựa vào giá trị mặc định.
+- [x] **Khai báo rõ cờ retrieval trong cấu hình deploy** (S). Ghi `HYBRID_SEARCH_ENABLED` và `RERANK_ENABLED` trong [render.yaml](../render.yaml), sau này trong cấu hình AWS, không dựa vào giá trị mặc định.
   - Xong khi: trace của production ghi `ranker=cohere` (sau này là Bedrock) và có bước fusion RRF.
-- [ ] **Đo retrieval bằng golden dataset** (S-M). Mỗi câu trong [golden_dataset.py](../eval/golden_dataset.py) ghi tài liệu hoặc chunk đúng. So recall@5 và MRR giữa ba cấu hình: chỉ dense, hybrid, và hybrid + rerank. Bộ tài liệu mẫu trong [seed-data/documents/](../seed-data/documents/) có cấu trúc giống nhau giữa các dự án, nên là ca kiểm tra tốt.
+  - Ghi chú: cờ đã khai báo trong `render.yaml` (kèm `RERANK_PROVIDER=cohere`); việc kiểm tra trace trên production còn chờ lần deploy tới.
+- [x] **Đo retrieval bằng golden dataset** (S-M). Mỗi câu trong [golden_dataset.py](../eval/golden_dataset.py) ghi tài liệu hoặc chunk đúng. So recall@5 và MRR giữa ba cấu hình: chỉ dense, hybrid, và hybrid + rerank. Bộ tài liệu mẫu trong [seed-data/documents/](../seed-data/documents/) có cấu trúc giống nhau giữa các dự án, nên là ca kiểm tra tốt.
   - Xong khi: có bảng kết quả trong [eval/results/](../eval/results/). Giữ rerank nếu chỉ số tăng rõ và p95 vẫn trong `chat_latency_budget_seconds = 5.0`; nếu không thì ghi lại lý do tắt.
-- [ ] **Bỏ qua rerank khi số ứng viên không vượt `top_k`** (S). Lúc đó không còn gì để lọc, gọi thêm chỉ tốn độ trễ. Trường hợp này hay gặp khi lọc theo một dự án có ít tài liệu.
+  - Kết quả: [eval/results/retrieval_eval.md](../eval/results/retrieval_eval.md), mô tả trong [EVAL.md](EVAL.md). Giữ Cohere có chủ đích (recall@5 0,92 lên 1,00, MRR không tăng); tắt reranker local (p95 53 s trên CPU).
+- [x] **Bỏ qua rerank khi số ứng viên không vượt `top_k`** (S). Lúc đó không còn gì để lọc, gọi thêm chỉ tốn độ trễ. Trường hợp này hay gặp khi lọc theo một dự án có ít tài liệu.
   - Xong khi: có test cho thấy không gọi Cohere khi số ứng viên ≤ `top_k`, và trace ghi lý do bỏ qua.
 
 ## P1 — Khắc phục điểm yếu
