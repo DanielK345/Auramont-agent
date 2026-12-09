@@ -222,3 +222,206 @@ GOLDEN_CASES: list[GoldenCase] = [
         expect_notice=True,
     ),
 ]
+
+
+@dataclass(frozen=True)
+class RetrievalCase:
+    """One question with the chunk that must come back, for measuring retrieval alone.
+
+    `GoldenCase` above stubs retrieval out, so it cannot say whether the *real* retriever
+    finds the right passage. This is the other half: a question, plus the passage that
+    answers it, recorded as the document it lives in (`relevant_doc`, a substring of the
+    document title, which for the seed set is the file name) and a phrase that chunk must
+    contain (`relevant_text`). A returned chunk is relevant when both hold, so a hit from
+    the same template in another project does not count, nor does the right document's
+    wrong section. Scored by `scripts/eval_retrieval.py` (recall@k, MRR) over the seed
+    documents in `seed-data/documents/`, which share one structure across 17 projects.
+
+    `kind` only groups the report: "price" and "policy" questions hinge on figures and
+    codes, "overview" ones on meaning.
+    """
+
+    case_id: str
+    query: str
+    relevant_doc: str
+    relevant_text: str
+    kind: str
+
+
+RETRIEVAL_CASES: list[RetrievalCase] = [
+    RetrievalCase(
+        "palma-2pn-price",
+        "Giá căn 2PN The Palma khoảng bao nhiêu?",
+        "The_Palma_Bang_gia",
+        "5,7 tỷ – 7,2 tỷ",
+        "price",
+    ),
+    RetrievalCase(
+        "palma-3pn-lift-area",
+        "Căn 3PN có thang máy riêng ở The Palma rộng bao nhiêu m²?",
+        "The_Palma_",
+        "92,5 – 93,9",
+        "price",
+    ),
+    RetrievalCase(
+        "palma-amenity-floor",
+        "The Palma có tầng tiện ích ở tầng mấy?",
+        "The_Palma_Gioi_thieu",
+        "Tầng tiện ích 13",
+        "overview",
+    ),
+    RetrievalCase(
+        "palma-handover",
+        "Khi nào The Palma bàn giao?",
+        "The_Palma_Gioi_thieu",
+        "Quý 3/2027",
+        "overview",
+    ),
+    RetrievalCase(
+        "palma-developer",
+        "Chủ đầu tư The Palma là ai?",
+        "The_Palma_Gioi_thieu",
+        "Masterise Homes",
+        "overview",
+    ),
+    RetrievalCase(
+        "hai-au-early-payment",
+        "Hải Âu thanh toán sớm 100% trong 15 ngày thì được chiết khấu bao nhiêu?",
+        "Hai_Au_Bang_gia",
+        "8,5%",
+        "policy",
+    ),
+    RetrievalCase(
+        "hai-au-loan-term",
+        "Vay mua biệt thự Hải Âu tối đa mấy năm?",
+        "Hai_Au_Bang_gia",
+        "Thời gian vay tối đa 15 năm",
+        "policy",
+    ),
+    RetrievalCase(
+        "hai-au-deposit",
+        "Đặt cọc biệt thự Hải Âu hết bao nhiêu tiền?",
+        "Hai_Au_Bang_gia",
+        "300 triệu đồng",
+        "policy",
+    ),
+    RetrievalCase(
+        "hai-au-shape",
+        "Tiểu khu Hải Âu được thiết kế theo hình gì?",
+        "Hai_Au_Gioi_thieu",
+        "cánh chim Hải Âu",
+        "overview",
+    ),
+    RetrievalCase(
+        "hai-au-street",
+        "Phố thương mại ven biển ở Hải Âu dài bao nhiêu?",
+        "Hai_Au_Gioi_thieu",
+        "~1km",
+        "overview",
+    ),
+    RetrievalCase(
+        "ha08-vinmec",
+        "Shop HA08 có tặng voucher Vinmec không?",
+        "Shop_thuong_mai_HA08_Bang_gia",
+        "Voucher Vinmec",
+        "policy",
+    ),
+    RetrievalCase(
+        "ha08-finishing-package",
+        "Gói hoàn thiện của shop HA08 trị giá bao nhiêu?",
+        "Shop_thuong_mai_HA08_Bang_gia",
+        "Gói hoàn thiện trị giá 500 triệu",
+        "policy",
+    ),
+    RetrievalCase(
+        "ha08-interest-after-grace",
+        "Hết 36 tháng ân hạn, shop HA08 đảm bảo lãi suất bao nhiêu?",
+        "Shop_thuong_mai_HA08_Bang_gia",
+        "9%/năm",
+        "policy",
+    ),
+    RetrievalCase(
+        "beverly-early-bird",
+        "Early Bird của The Beverly chiết khấu bao nhiêu và cho bao nhiêu căn đầu tiên?",
+        "The_Beverly_Bang_gia",
+        "Early Bird chiết khấu 4% cho 150 căn đầu tiên",
+        "policy",
+    ),
+    RetrievalCase(
+        "beverly-installments",
+        "The Beverly thanh toán chia làm mấy đợt?",
+        "The_Beverly_Bang_gia",
+        "Thanh toán 14 đợt",
+        "policy",
+    ),
+    RetrievalCase(
+        "beverly-loan",
+        "The Beverly hỗ trợ vay bao nhiêu phần trăm giá trị căn?",
+        "The_Beverly_Bang_gia",
+        "Hỗ trợ vay 70%",
+        "policy",
+    ),
+    RetrievalCase(
+        "beverly-studio-price",
+        "Căn studio The Beverly giá bao nhiêu?",
+        "The_Beverly_Bang_gia",
+        "1,8 tỷ – 2,1 tỷ",
+        "price",
+    ),
+    RetrievalCase(
+        "beverly-3br-area",
+        "Căn 3 ngủ The Beverly rộng bao nhiêu mét vuông?",
+        "The_Beverly_",
+        "81,5 – 109,2",
+        "price",
+    ),
+    RetrievalCase(
+        "zurich-zr2-gift",
+        "Tòa ZR2 The Zurich tặng gì cho 100 khách hàng đầu tiên?",
+        "The_Zurich_Bang_gia",
+        "15 tỷ đồng",
+        "policy",
+    ),
+    RetrievalCase(
+        "zurich-developer",
+        "Chủ đầu tư The Zurich là ai?",
+        "The_Zurich_Gioi_thieu",
+        "Mitsubishi Corporation",
+        "overview",
+    ),
+    RetrievalCase(
+        "zurich-handover",
+        "The Zurich bàn giao vào thời gian nào?",
+        "The_Zurich_Gioi_thieu",
+        "Tháng 8/2025",
+        "overview",
+    ),
+    RetrievalCase(
+        "zurich-2br-price",
+        "Giá căn 2 ngủ The Zurich là bao nhiêu?",
+        "The_Zurich_Bang_gia",
+        "2,5 tỷ – 3,5 tỷ",
+        "price",
+    ),
+    RetrievalCase(
+        "pavilion-p4-floors",
+        "Tòa P4 The Pavilion có bao nhiêu tầng nổi và tầng hầm?",
+        "The_Pavilion_Gioi_thieu",
+        "30 tầng nổi và 2 tầng hầm",
+        "overview",
+    ),
+    RetrievalCase(
+        "pavilion-frontage",
+        "The Pavilion nằm mặt đường nào, rộng bao nhiêu?",
+        "The_Pavilion_Gioi_thieu",
+        "Lý Thánh Tông rộng 40m",
+        "overview",
+    ),
+    RetrievalCase(
+        "pavilion-handover",
+        "The Pavilion bàn giao từ khi nào?",
+        "The_Pavilion_Gioi_thieu",
+        "Từ tháng 3/2024",
+        "overview",
+    ),
+]

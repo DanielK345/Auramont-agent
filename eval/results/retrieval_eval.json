@@ -1,0 +1,51 @@
+{
+  "meta": {
+    "when": "2026-12-09 13:03 UTC",
+    "cases": 25,
+    "chunks": 136,
+    "documents": 34,
+    "embedding": "local:BAAI/bge-m3"
+  },
+  "results": [
+    {
+      "config": "dense only",
+      "measured": true,
+      "recall@5": 0.88,
+      "mrr": 0.753,
+      "mrr_by_kind": {
+        "overview": 0.9,
+        "policy": 0.483,
+        "price": 1.0
+      },
+      "latency_p50_s": 0.112,
+      "latency_p95_s": 0.211,
+      "misses": [
+        "palma-amenity-floor",
+        "beverly-installments",
+        "beverly-loan"
+      ]
+    },
+    {
+      "config": "hybrid (dense + BM25, RRF)",
+      "measured": true,
+      "recall@5": 0.92,
+      "mrr": 0.84,
+      "mrr_by_kind": {
+        "overview": 0.95,
+        "policy": 0.7,
+        "price": 0.9
+      },
+      "latency_p50_s": 0.118,
+      "latency_p95_s": 0.212,
+      "misses": [
+        "beverly-installments",
+        "beverly-loan"
+      ]
+    },
+    {
+      "config": "hybrid + rerank",
+      "measured": false,
+      "reason": "COHERE_API_KEY is empty"
+    }
+  ]
+}

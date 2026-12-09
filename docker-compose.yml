@@ -84,7 +84,10 @@ services:
   embeddings:
     image: ghcr.io/huggingface/text-embeddings-inference:cpu-1.8
     container_name: ai20k_embeddings
-    command: ["--model-id", "BAAI/bge-m3", "--port", "80"]
+    # Smaller batch limits keep the warm-up and peak memory down: with the defaults the
+    # container was OOM-killed (exit 137) on a 7 GB Docker VM and restarted in a loop.
+    command:
+      ["--model-id", "BAAI/bge-m3", "--port", "80", "--max-batch-tokens", "4096", "--max-client-batch-size", "16", "--auto-truncate"]
     ports:
       - "8081:80"
     volumes:
