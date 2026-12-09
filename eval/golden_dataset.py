@@ -238,7 +238,18 @@ class RetrievalCase:
     documents in `seed-data/documents/`, which share one structure across 17 projects.
 
     `kind` only groups the report: "price" and "policy" questions hinge on figures and
-    codes, "overview" ones on meaning.
+    codes, "overview" ones on meaning. The harder kinds probe what a customer really types:
+    "compare" (several projects in one question), "followup" (a short question that needs the
+    chat `history`), "no_project" (described, never named), "paraphrase", "typo" (no diacritics
+    or misspelt), "price_range" (a budget, not a project), "unanswerable" (nothing in the corpus
+    answers it) and "two_step" (the second passage depends on identifying the project from the
+    first).
+
+    The passage that answers the question is `relevant_doc` / `relevant_text` plus any `also`
+    pairs. With `evidence_mode="all"` every pair must come back (a comparison needs both sides),
+    with `"any"` one is enough (several projects fit a price range). `history` is a list of
+    (sender, content) turns before `query`. An unanswerable case has `answerable=False` and no
+    evidence; it is scored on how low the best hit's score is, not on rank.
     """
 
     case_id: str
@@ -246,6 +257,17 @@ class RetrievalCase:
     relevant_doc: str
     relevant_text: str
     kind: str
+    also: tuple[tuple[str, str], ...] = ()
+    history: tuple[tuple[str, str], ...] = ()
+    evidence_mode: str = "all"
+    answerable: bool = True
+
+    @property
+    def evidence(self) -> tuple[tuple[str, str], ...]:
+        """Every (document, text) pair that counts as a relevant passage; empty if unanswerable."""
+        if not self.answerable:
+            return ()
+        return ((self.relevant_doc, self.relevant_text), *self.also)
 
 
 RETRIEVAL_CASES: list[RetrievalCase] = [
@@ -423,5 +445,492 @@ RETRIEVAL_CASES: list[RetrievalCase] = [
         "The_Pavilion_Gioi_thieu",
         "Từ tháng 3/2024",
         "overview",
+    ),
+    # --- harder questions -------------------------------------------------------------------
+    # compare: one question that needs a passage from each of several projects (all must be found).
+    RetrievalCase(
+        "cmp-beverly-london-2br",
+        "So sánh giá căn 2 ngủ The Beverly và The London",
+        "The_Beverly_Bang_gia",
+        "3,1 tỷ – 4,2 tỷ",
+        "compare",
+        also=(("The_London_Bang_gia", "3,7 tỷ – 4,1 tỷ"),),
+    ),
+    RetrievalCase(
+        "cmp-paris-zenpark-1br",
+        "The Paris với The Zenpark, căn 1 phòng ngủ bên nào rẻ hơn?",
+        "The_Paris_Bang_gia",
+        "2,7 tỷ – 2,8 tỷ",
+        "compare",
+        also=(("The_Zenpark_Bang_gia", "1,7 tỷ – 2,3 tỷ"),),
+    ),
+    RetrievalCase(
+        "cmp-beverly-zurich-loan",
+        "Chính sách vay của The Beverly và The Zurich khác nhau thế nào?",
+        "The_Beverly_Bang_gia",
+        "ân hạn nợ gốc đến 20/12/2026",
+        "compare",
+        also=(("The_Zurich_Bang_gia", "ân hạn nợ gốc đến 2/2027"),),
+    ),
+    RetrievalCase(
+        "cmp-palma-pavilion-developer",
+        "Chủ đầu tư The Palma và The Pavilion có giống nhau không?",
+        "The_Palma_Gioi_thieu",
+        "Masterise Homes",
+        "compare",
+        also=(("The_Pavilion_Gioi_thieu", "| Chủ đầu tư | Vinhomes |"),),
+    ),
+    RetrievalCase(
+        "cmp-haiau-saobien-prepay",
+        "Hải Âu và Sao Biển, bên nào chiết khấu cao hơn khi thanh toán sớm 100%?",
+        "Hai_Au_Bang_gia",
+        "chiết khấu 8,5% giá trị biệt thự",
+        "compare",
+        also=(("Sao_Bien_Bang_gia", "chiết khấu 6% giá trị biệt thự"),),
+    ),
+    RetrievalCase(
+        "cmp-london-paris-handover",
+        "Bàn giao The London với The Paris cái nào sớm hơn?",
+        "The_London_Gioi_thieu",
+        "Quý 3/2026",
+        "compare",
+        also=(("The_Paris_Gioi_thieu", "Tháng 12/2026"),),
+    ),
+    RetrievalCase(
+        "cmp-pavilion-zurich-3br",
+        "Căn 3 ngủ The Pavilion và The Zurich, giá chênh nhau bao nhiêu?",
+        "The_Pavilion_Bang_gia",
+        "4,1 tỷ – 5,1 tỷ",
+        "compare",
+        also=(("The_Zurich_Bang_gia", "4,5 tỷ – 5,5 tỷ"),),
+    ),
+    RetrievalCase(
+        "cmp-ngoctrai-saobien-zero-rate",
+        "Lãi suất 0% hỗ trợ vay ở Ngọc Trai và Sao Biển kéo dài đến khi nào?",
+        "Ngoc_Trai_Bang_gia",
+        "30/06/2020",
+        "compare",
+        also=(("Sao_Bien_Bang_gia", "30/03/2020"),),
+    ),
+    # followup: a short question that only makes sense after the chat history; the retrieval query
+    # is built the way production builds it (`agent_pipeline._retrieval_query`).
+    RetrievalCase(
+        "fu-beverly-3br",
+        "Còn căn 3 ngủ thì sao?",
+        "The_Beverly_Bang_gia",
+        "5,3 tỷ – 6,5 tỷ",
+        "followup",
+        history=(
+            ("customer", "Căn 2 ngủ The Beverly giá bao nhiêu?"),
+            ("agent", "Dạ căn 2 ngủ The Beverly có giá từ 3,1 tỷ đến 4,2 tỷ ạ."),
+        ),
+    ),
+    RetrievalCase(
+        "fu-palma-developer",
+        "Chủ đầu tư là ai?",
+        "The_Palma_Gioi_thieu",
+        "Masterise Homes",
+        "followup",
+        history=(
+            ("customer", "The Palma khi nào bàn giao?"),
+            ("agent", "Dạ The Palma dự kiến bàn giao vào Quý 3/2027 ạ."),
+        ),
+    ),
+    RetrievalCase(
+        "fu-haiau-deposit",
+        "Còn đặt cọc bao nhiêu?",
+        "Hai_Au_Bang_gia",
+        "300 triệu đồng",
+        "followup",
+        history=(
+            ("customer", "Hải Âu vay mua biệt thự được tối đa mấy năm?"),
+            ("agent", "Dạ tối đa 15 năm ạ."),
+        ),
+    ),
+    RetrievalCase(
+        "fu-zurich-3br",
+        "Vậy 3 ngủ thì sao?",
+        "The_Zurich_Bang_gia",
+        "4,5 tỷ – 5,5 tỷ",
+        "followup",
+        history=(
+            ("customer", "Cho mình hỏi giá căn studio The Zurich"),
+            ("agent", "Dạ căn studio The Zurich có giá từ 1,3 tỷ đến 1,7 tỷ ạ."),
+        ),
+    ),
+    RetrievalCase(
+        "fu-paris-4br",
+        "Căn 4PN",
+        "The_Paris_Bang_gia",
+        "6,7 tỷ – 7,3 tỷ",
+        "followup",
+        history=(
+            ("customer", "Mình quan tâm The Paris"),
+            ("agent", "Dạ The Paris có căn từ studio đến 4PN. Anh chị muốn xem giá căn nào ạ?"),
+        ),
+    ),
+    RetrievalCase(
+        "fu-beverly-discount",
+        "Vậy chiết khấu thì sao?",
+        "The_Beverly_Bang_gia",
+        "Early Bird chiết khấu 4% cho 150 căn đầu tiên",
+        "followup",
+        history=(
+            ("customer", "The Beverly có hỗ trợ vay không?"),
+            ("agent", "Dạ có, hỗ trợ vay 70% giá trị căn hộ, lãi suất 0% ạ."),
+        ),
+    ),
+    RetrievalCase(
+        "fu-senique-units",
+        "Còn tổng số căn?",
+        "The_Senique_Hanoi_Gioi_thieu",
+        "2.152",
+        "followup",
+        history=(
+            ("customer", "The Senique Hanoi bàn giao khi nào?"),
+            ("agent", "Dạ The Senique Hanoi dự kiến bàn giao Quý 2/2027 ạ."),
+        ),
+    ),
+    RetrievalCase(
+        "fu-zenpark-prepay",
+        "Thế thanh toán sớm?",
+        "The_Zenpark_Bang_gia",
+        "chiết khấu lên tới 16,5% khi thanh toán sớm",
+        "followup",
+        history=(
+            ("customer", "The Zenpark có quà tặng gì không?"),
+            ("agent", "Dạ The Zenpark tặng 2 năm phí để xe ô tô và voucher dịch vụ Vingroup ạ."),
+        ),
+    ),
+    # no_project: the project is described, never named.
+    RetrievalCase(
+        "np-clock-tower",
+        "Dự án nào có tháp đồng hồ làm biểu tượng?",
+        "The_Zurich_Gioi_thieu",
+        "Tháp đồng hồ Zurich",
+        "no_project",
+    ),
+    RetrievalCase(
+        "np-pool-50m",
+        "Chung cư nào có bể bơi dài 50m?",
+        "The_Senique_Hanoi_Gioi_thieu",
+        "Bể bơi 50m",
+        "no_project",
+    ),
+    RetrievalCase(
+        "np-golf-3d",
+        "Nơi nào có sân golf 3D trong nhà?",
+        "The_Senique_Hanoi_Gioi_thieu",
+        "Sân Golf 3D",
+        "no_project",
+    ),
+    RetrievalCase(
+        "np-long-beach",
+        "Khu nào được ví như Long Beach thu nhỏ của Mỹ?",
+        "Hai_Au_Gioi_thieu",
+        "Long Beach thu nhỏ",
+        "no_project",
+    ),
+    RetrievalCase(
+        "np-capitaland",
+        "Căn hộ nào do CapitaLand phát triển?",
+        "The_Senique_Hanoi_Gioi_thieu",
+        "CapitaLand Development",
+        "no_project",
+    ),
+    RetrievalCase(
+        "np-68m-per-sqm",
+        "Dự án nào có giá khởi điểm 68 triệu một mét vuông?",
+        "The_Senique_Hanoi_Bang_gia",
+        "68 triệu đồng/m²",
+        "no_project",
+    ),
+    RetrievalCase(
+        "np-parking-gift",
+        "Dự án nào tặng 2 năm phí gửi ô tô?",
+        "The_Zenpark_Bang_gia",
+        "Tặng 2 năm phí để xe ô tô",
+        "no_project",
+    ),
+    RetrievalCase(
+        "np-smart-home",
+        "Căn hộ nào được tặng gói Smart Home miễn phí?",
+        "The_Pavilion_Bang_gia",
+        "Premium Smart Home",
+        "no_project",
+    ),
+    # paraphrase: same facts, asked without the document's own words.
+    RetrievalCase(
+        "pp-ngoctrai-holding-fee",
+        "Tụi mình cần đóng bao nhiêu tiền giữ chỗ khi lấy biệt thự bên Ngọc Trai?",
+        "Ngoc_Trai_Bang_gia",
+        "Đặt cọc 300 triệu đồng",
+        "paraphrase",
+    ),
+    RetrievalCase(
+        "pp-palma-move-in",
+        "Mua The Palma xong bao giờ vào ở được?",
+        "The_Palma_Gioi_thieu",
+        "Quý 3/2027",
+        "paraphrase",
+    ),
+    RetrievalCase(
+        "pp-zurich-builder",
+        "Ai là đơn vị xây dựng The Zurich?",
+        "The_Zurich_Gioi_thieu",
+        "Mitsubishi Corporation",
+        "paraphrase",
+    ),
+    RetrievalCase(
+        "pp-saobien-lump-sum",
+        "Trả hết một lần thì Sao Biển được giảm mấy phần trăm?",
+        "Sao_Bien_Bang_gia",
+        "chiết khấu 6% giá trị biệt thự",
+        "paraphrase",
+    ),
+    RetrievalCase(
+        "pp-london-early-buyer",
+        "Bên The London có ưu đãi nào cho người mua đầu tiên không?",
+        "The_London_Bang_gia",
+        "Chiết khấu 3% cho khách hàng tiên phong",
+        "paraphrase",
+    ),
+    RetrievalCase(
+        "pp-paris-no-guarantee",
+        "Mua The Paris mà không cần ngân hàng bảo lãnh thì được giảm bao nhiêu?",
+        "The_Paris_Bang_gia",
+        "Chiết khấu 1% khi không nhận bảo lãnh ngân hàng",
+        "paraphrase",
+    ),
+    # typo: no diacritics, abbreviations or misspellings, as typed on a phone.
+    RetrievalCase(
+        "ty-beverly-2br",
+        "gia can 2 ngu the beverly",
+        "The_Beverly_Bang_gia",
+        "3,1 tỷ – 4,2 tỷ",
+        "typo",
+    ),
+    RetrievalCase(
+        "ty-palma-handover",
+        "the palma ban giao khi nao",
+        "The_Palma_Gioi_thieu",
+        "Quý 3/2027",
+        "typo",
+    ),
+    RetrievalCase(
+        "ty-zurich-developer",
+        "chu dau tu the zurich la ai",
+        "The_Zurich_Gioi_thieu",
+        "Mitsubishi Corporation",
+        "typo",
+    ),
+    RetrievalCase(
+        "ty-haiau-deposit",
+        "hai au dat coc bao nhieu",
+        "Hai_Au_Bang_gia",
+        "300 triệu đồng",
+        "typo",
+    ),
+    RetrievalCase(
+        "ty-pavilion-studio",
+        "the pavilon bang gia studio",
+        "The_Pavilion_Bang_gia",
+        "1,4 tỷ – 1,6 tỷ",
+        "typo",
+    ),
+    RetrievalCase(
+        "ty-beverly-loan",
+        "Beverlly co ho tro vay ko",
+        "The_Beverly_Bang_gia",
+        "Hỗ trợ vay 70%",
+        "typo",
+    ),
+    RetrievalCase(
+        "ty-zenpark-prepay",
+        "zenpark thanh toan som chiet khau bn",
+        "The_Zenpark_Bang_gia",
+        "16,5%",
+        "typo",
+    ),
+    # price_range: a budget, not a project; any of the listed rows is a correct answer.
+    RetrievalCase(
+        "pr-under-2b",
+        "Có căn hộ nào dưới 2 tỷ không?",
+        "The_Pavilion_Bang_gia",
+        "1,4 tỷ – 1,6 tỷ",
+        "price_range",
+        also=(("The_Zenpark_Bang_gia", "1,2 tỷ – 1,6 tỷ"), ("The_Zurich_Bang_gia", "1,3 tỷ – 1,7 tỷ")),
+        evidence_mode="any",
+    ),
+    RetrievalCase(
+        "pr-2br-under-4b",
+        "Căn 2 ngủ dưới 4 tỷ có những dự án nào?",
+        "The_Zenpark_Bang_gia",
+        "3 tỷ – 3,5 tỷ",
+        "price_range",
+        also=(
+            ("The_Zurich_Bang_gia", "2,5 tỷ – 3,5 tỷ"),
+            ("The_Pavilion_Bang_gia", "2,4 tỷ – 3,3 tỷ"),
+            ("The_Beverly_Bang_gia", "3,1 tỷ – 4,2 tỷ"),
+            ("The_London_Bang_gia", "3,7 tỷ – 4,1 tỷ"),
+            ("The_Paris_Bang_gia", "3,8 tỷ – 4,2 tỷ"),
+        ),
+        evidence_mode="any",
+    ),
+    RetrievalCase(
+        "pr-3br-for-3b",
+        "Ngân sách 3 tỷ có mua được căn 3 ngủ không?",
+        "The_Zenpark_Bang_gia",
+        "3,5 tỷ – 4,8 tỷ",
+        "price_range",
+        also=(("The_Pavilion_Bang_gia", "4,1 tỷ – 5,1 tỷ"),),
+        evidence_mode="any",
+    ),
+    RetrievalCase(
+        "pr-3br-around-5b",
+        "Mình có khoảng 5 tỷ, mua được căn hộ 3 phòng ngủ nào?",
+        "The_Pavilion_Bang_gia",
+        "4,1 tỷ – 5,1 tỷ",
+        "price_range",
+        also=(
+            ("The_Zurich_Bang_gia", "4,5 tỷ – 5,5 tỷ"),
+            ("The_London_Bang_gia", "5 tỷ – 6,5 tỷ"),
+            ("The_Paris_Bang_gia", "5,1 tỷ – 6,2 tỷ"),
+            ("The_Beverly_Bang_gia", "5,3 tỷ – 6,5 tỷ"),
+        ),
+        evidence_mode="any",
+    ),
+    RetrievalCase(
+        "pr-over-10b",
+        "Căn hộ nào giá trên 10 tỷ?",
+        "The_Palma_Bang_gia",
+        "10,4 tỷ – 12,3 tỷ",
+        "price_range",
+        also=(("The_Palma_Bang_gia", "8,7 tỷ – 11,2 tỷ"),),
+        evidence_mode="any",
+    ),
+    RetrievalCase(
+        "pr-studio-1-5b",
+        "Studio tầm 1,5 tỷ",
+        "The_Pavilion_Bang_gia",
+        "1,4 tỷ – 1,6 tỷ",
+        "price_range",
+        also=(("The_Zenpark_Bang_gia", "1,2 tỷ – 1,6 tỷ"), ("The_Zurich_Bang_gia", "1,3 tỷ – 1,7 tỷ")),
+        evidence_mode="any",
+    ),
+    RetrievalCase(
+        "pr-1br-2-5-to-3b",
+        "Căn 1 phòng ngủ từ 2,5 đến 3 tỷ",
+        "The_Beverly_Bang_gia",
+        "2,5 tỷ – 3,2 tỷ",
+        "price_range",
+        also=(("The_London_Bang_gia", "2,8 tỷ – 3,2 tỷ"), ("The_Paris_Bang_gia", "2,7 tỷ – 2,8 tỷ")),
+        evidence_mode="any",
+    ),
+    # unanswerable: nothing in the corpus answers it (each topic grepped for absence).
+    RetrievalCase(
+        "un-beverly-management-fee",
+        "Phí quản lý hàng tháng của The Beverly là bao nhiêu?",
+        "",
+        "",
+        "unanswerable",
+        answerable=False,
+    ),
+    RetrievalCase(
+        "un-palma-infinity-pool",
+        "The Palma có hồ bơi vô cực trên cao không?",
+        "",
+        "",
+        "unanswerable",
+        answerable=False,
+    ),
+    RetrievalCase(
+        "un-zurich-rental-price",
+        "Căn hộ The Zurich cho thuê lại thì giá thuê khoảng bao nhiêu?",
+        "",
+        "",
+        "unanswerable",
+        answerable=False,
+    ),
+    RetrievalCase(
+        "un-london-floating-rate",
+        "Sau thời gian ân hạn, The London tính lãi suất thả nổi bao nhiêu phần trăm?",
+        "",
+        "",
+        "unanswerable",
+        answerable=False,
+    ),
+    RetrievalCase(
+        "un-other-project",
+        "Vinhomes Smart City có chương trình chiết khấu nào không?",
+        "",
+        "",
+        "unanswerable",
+        answerable=False,
+    ),
+    RetrievalCase(
+        "un-senique-warranty",
+        "The Senique Hanoi bảo hành nội thất bao nhiêu năm?",
+        "",
+        "",
+        "unanswerable",
+        answerable=False,
+    ),
+    RetrievalCase(
+        "un-off-topic",
+        "Hôm nay thời tiết Hà Nội thế nào?",
+        "",
+        "",
+        "unanswerable",
+        answerable=False,
+    ),
+    # two_step: the second passage can only be looked up once the first one names the project.
+    RetrievalCase(
+        "ts-clock-tower-loan",
+        "Dự án có tháp đồng hồ biểu tượng thì vay 70% được ân hạn nợ gốc đến khi nào?",
+        "The_Zurich_Gioi_thieu",
+        "Tháp đồng hồ Zurich",
+        "two_step",
+        also=(("The_Zurich_Bang_gia", "ân hạn nợ gốc đến 2/2027"),),
+    ),
+    RetrievalCase(
+        "ts-pool-50m-discount",
+        "Dự án có bể bơi 50m thì thanh toán nhanh được chiết khấu bao nhiêu?",
+        "The_Senique_Hanoi_Gioi_thieu",
+        "Bể bơi 50m",
+        "two_step",
+        also=(("The_Senique_Hanoi_Bang_gia", "Thanh toán nhanh: chiết khấu khoảng 12%"),),
+    ),
+    RetrievalCase(
+        "ts-long-beach-deposit",
+        "Khu có phố thương mại ven biển như Long Beach thì đặt cọc biệt thự bao nhiêu?",
+        "Hai_Au_Gioi_thieu",
+        "Long Beach thu nhỏ",
+        "two_step",
+        also=(("Hai_Au_Bang_gia", "300 triệu đồng"),),
+    ),
+    RetrievalCase(
+        "ts-masterise-2br-price",
+        "Dự án của Masterise Homes có căn 2PN giá bao nhiêu?",
+        "The_Palma_Gioi_thieu",
+        "Masterise Homes",
+        "two_step",
+        also=(("The_Palma_Bang_gia", "5,7 tỷ – 7,2 tỷ"),),
+    ),
+    RetrievalCase(
+        "ts-capitaland-handover",
+        "Dự án của CapitaLand bàn giao khi nào và có những loại căn nào?",
+        "The_Senique_Hanoi_Gioi_thieu",
+        "CapitaLand Development",
+        "two_step",
+        also=(("The_Senique_Hanoi_Gioi_thieu", "Quý 2/2027"),),
+    ),
+    RetrievalCase(
+        "ts-parking-gift-2br",
+        "Dự án tặng 2 năm phí gửi ô tô thì căn 2 ngủ giá bao nhiêu?",
+        "The_Zenpark_Bang_gia",
+        "Tặng 2 năm phí để xe ô tô",
+        "two_step",
+        also=(("The_Zenpark_Bang_gia", "3 tỷ – 3,5 tỷ"),),
     ),
 ]

@@ -40,6 +40,7 @@ import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -51,7 +52,9 @@ from backend.core.enums import DocumentVisibility  # noqa: E402
 from backend.core.qdrant_client import get_qdrant_client  # noqa: E402
 from backend.core.sparse_embedding import embed_documents_sparse  # noqa: E402
 from backend.services.chat import rag_service  # noqa: E402
+from backend.services.chat.agent_pipeline import _retrieval_query  # noqa: E402
 from backend.services.documents.chunking_service import chunk_sections  # noqa: E402
+from backend.services.documents.ingestion_service import texts_for_embedding  # noqa: E402
 from backend.services.documents.parser_service import parse_document  # noqa: E402
 from backend.services.documents.vector_store_service import index_document_chunks  # noqa: E402
 from eval.golden_dataset import RETRIEVAL_CASES, RetrievalCase  # noqa: E402
@@ -75,9 +78,12 @@ def _index_seed_documents() -> dict[str, list[str]]:
             document_id += 1
             chunks = chunk_sections(parse_document(path.name, path.read_bytes()))
             texts = [chunk.text for chunk in chunks]
+            # The same function production embeds with: with the header on, each chunk is
+            # embedded (dense and BM25) as "<document title>\n\n<text>" but stored as `text`.
+            embedded = texts_for_embedding(SimpleNamespace(title=path.stem, subdivision_names=None), chunks)  # type: ignore[arg-type]
             vectors: list[list[float]] = []
-            for start in range(0, len(texts), EMBED_BATCH):
-                vectors += embeddings.embed_documents(texts[start : start + EMBED_BATCH], title=path.stem)
+            for start in range(0, len(embedded), EMBED_BATCH):
+                vectors += embeddings.embed_documents(embedded[start : start + EMBED_BATCH], title=path.stem)
             index_document_chunks(
                 document_id=document_id,
                 title=path.stem,
@@ -85,7 +91,7 @@ def _index_seed_documents() -> dict[str, list[str]]:
                 visibility=visibility,
                 chunks=chunks,
                 vectors=vectors,
-                sparse_vectors=embed_documents_sparse(texts),
+                sparse_vectors=embed_documents_sparse(embedded),
                 review_status="approved",
                 # Chunks filed under "other" are excluded from retrieval, so a real category
                 # is required; pricing sheets are price lists, the rest are project overviews.
@@ -95,21 +101,48 @@ def _index_seed_documents() -> dict[str, list[str]]:
     return corpus
 
 
+def _matches(hit: dict, doc: str, text: str) -> bool:
+    return doc in hit["title"] and text in hit["content"]
+
+
 def _is_relevant(case: RetrievalCase, hit: dict) -> bool:
-    return case.relevant_doc in hit["title"] and case.relevant_text in hit["content"]
+    return any(_matches(hit, doc, text) for doc, text in case.evidence)
+
+
+def _covered(case: RetrievalCase, hits: list[dict]) -> int:
+    """How many of the case's evidence pairs appear somewhere in `hits`."""
+    return sum(1 for doc, text in case.evidence if any(_matches(hit, doc, text) for hit in hits))
+
+
+def _is_complete(case: RetrievalCase, hits: list[dict]) -> bool:
+    """Everything needed to answer is in `hits`: all pairs, or one for an "any" case."""
+    covered = _covered(case, hits)
+    return covered >= 1 if case.evidence_mode == "any" else covered == len(case.evidence)
+
+
+def _query_of(case: RetrievalCase) -> str:
+    """The string retrieved with: the question, folded with chat history as production does."""
+    history = [{"sender": sender, "content": content} for sender, content in case.history]
+    return _retrieval_query(case.query, history or None)
 
 
 def _check_ground_truth(corpus: dict[str, list[str]]) -> None:
     missing = [
-        case.case_id
+        f"{case.case_id} ({doc!r}: {text!r})"
         for case in RETRIEVAL_CASES
-        if not any(
-            case.relevant_doc in title and any(case.relevant_text in text for text in texts)
-            for title, texts in corpus.items()
-        )
+        for doc, text in case.evidence
+        if not any(doc in title and any(text in chunk for chunk in texts) for title, texts in corpus.items())
     ]
     if missing:
-        raise SystemExit(f"No indexed chunk is relevant to: {', '.join(missing)} — fix golden_dataset.py")
+        raise SystemExit("No indexed chunk is relevant to: " + "; ".join(missing) + " — fix golden_dataset.py")
+
+
+def _auc(positive: list[float], negative: list[float]) -> float | None:
+    """P(an answerable question's top-1 score beats an unanswerable one's): 1.0 = fully separable."""
+    if not positive or not negative:
+        return None
+    wins = sum((p > n) + 0.5 * (p == n) for p in positive for n in negative)
+    return round(wins / (len(positive) * len(negative)), 3)
 
 
 def _percentile(values: list[float], pct: float) -> float:
@@ -156,6 +189,8 @@ def _run_config(spec: ConfigSpec, *, top_k: int) -> dict:
         settings.rerank_provider = spec.rerank_provider  # type: ignore[assignment]
 
     ranks: dict[str, int] = {}
+    complete: dict[str, bool] = {}
+    top1: dict[str, float] = {}
     latencies: list[float] = []
     fallbacks = 0
     last_call = 0.0
@@ -171,18 +206,31 @@ def _run_config(spec: ConfigSpec, *, top_k: int) -> dict:
             _rerank_steps.clear()
             last_call = time.monotonic()
             started = time.perf_counter()
-            hits = rag_service.retrieve(case.query, DocumentVisibility.INTERNAL, top_k=top_k)
-            latencies.append(time.perf_counter() - started + (spec.embed_seconds or {}).get(case.query, 0.0))
+            query = _query_of(case)
+            hits = rag_service.retrieve(query, DocumentVisibility.INTERNAL, top_k=top_k)
+            latencies.append(time.perf_counter() - started + (spec.embed_seconds or {}).get(query, 0.0))
             if spec.rerank_provider and any(step.get("degraded") for step in _rerank_steps):
                 fallbacks += 1
             if repeat == 0:
                 print(f"  [{spec.name}] {case.case_id}: {latencies[-1]:.2f}s", file=sys.stderr, flush=True)
-                ranks[case.case_id] = next((i for i, hit in enumerate(hits, 1) if _is_relevant(case, hit)), 0)
+                top1[case.case_id] = hits[0]["score"] if hits else 0.0
+                if case.answerable:
+                    ranks[case.case_id] = next((i for i, hit in enumerate(hits, 1) if _is_relevant(case, hit)), 0)
+                    complete[case.case_id] = _is_complete(case, hits)
 
     reciprocal = {case_id: (1 / rank if rank else 0.0) for case_id, rank in ranks.items()}
-    by_kind: dict[str, list[float]] = {}
-    for case in RETRIEVAL_CASES:
-        by_kind.setdefault(case.kind, []).append(reciprocal[case.case_id])
+    answerable = [case for case in RETRIEVAL_CASES if case.answerable]
+    by_kind: dict[str, dict] = {}
+    for kind in sorted({case.kind for case in answerable}):
+        ids = [case.case_id for case in answerable if case.kind == kind]
+        by_kind[kind] = {
+            "n": len(ids),
+            "recall": round(sum(1 for i in ids if ranks[i]) / len(ids), 3),
+            "mrr": round(statistics.mean(reciprocal[i] for i in ids), 3),
+            "complete": round(sum(1 for i in ids if complete[i]) / len(ids), 3),
+        }
+    answerable_top1 = [top1[case.case_id] for case in answerable]
+    unanswerable_top1 = [top1[case.case_id] for case in RETRIEVAL_CASES if not case.answerable]
 
     return {
         "config": spec.name,
@@ -190,7 +238,15 @@ def _run_config(spec: ConfigSpec, *, top_k: int) -> dict:
         "rerank_provider": spec.rerank_provider,
         f"recall@{top_k}": round(sum(1 for r in ranks.values() if r) / len(ranks), 3),
         "mrr": round(statistics.mean(reciprocal.values()), 3),
-        "mrr_by_kind": {kind: round(statistics.mean(v), 3) for kind, v in sorted(by_kind.items())},
+        f"complete@{top_k}": round(sum(complete.values()) / len(complete), 3),
+        "by_kind": by_kind,
+        "top1_score": {
+            "answerable_mean": round(statistics.mean(answerable_top1), 3),
+            "unanswerable_mean": round(statistics.mean(unanswerable_top1), 3) if unanswerable_top1 else None,
+            "separation_auc": _auc(answerable_top1, unanswerable_top1),
+        },
+        "top1_by_case": {case_id: round(score, 3) for case_id, score in top1.items()},
+        "complete": complete,
         "latency_p50_s": round(statistics.median(latencies), 3),
         "latency_p95_s": round(_percentile(latencies, 95), 3),
         "latency_samples": len(latencies),
@@ -208,10 +264,11 @@ def _embed_queries() -> dict[str, dict]:
     """Embed every question once, timing it, so a later phase can run without the embeddings server."""
     vectors: dict[str, dict] = {}
     for case in RETRIEVAL_CASES:
+        query = _query_of(case)
         embeddings.clear_query_embedding_cache()
         started = time.perf_counter()
-        vector = embeddings.embed_query(case.query)
-        vectors[case.query] = {"vector": vector, "seconds": time.perf_counter() - started}
+        vector = embeddings.embed_query(query)
+        vectors[query] = {"vector": vector, "seconds": time.perf_counter() - started}
     return vectors
 
 
@@ -253,21 +310,23 @@ def _render_markdown(results: list[dict], *, top_k: int, meta: dict) -> str:
     lines = [
         "# Retrieval eval - dense vs hybrid vs hybrid + rerank",
         "",
-        f"Run: {meta['when']} | {meta['cases']} questions | {meta['chunks']} chunks from "
-        f"{meta['documents']} seed documents | embedding `{meta['embedding']}` | top_k={top_k}",
+        f"Run: {meta['when']} | {meta['cases']} questions ({meta['unanswerable']} unanswerable) | "
+        f"{meta['chunks']} chunks from {meta['documents']} seed documents | embedding `{meta['embedding']}` | "
+        f"top_k={top_k} | title header on every chunk: **{'on' if meta['header'] else 'off'}**",
         "",
         "## Results",
         "",
-        f"| Config | {recall} | MRR | p50 (s) | p95 (s) | Calls | Fell back |",
-        "| --- | --- | --- | --- | --- | --- | --- |",
+        f"| Config | {recall} | complete@{top_k} | MRR | p50 (s) | p95 (s) | Calls | Fell back |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- |",
     ]
     for r in results:
         if not r["measured"]:
-            lines.append(f"| {r['config']} | n/a | n/a | n/a | n/a | - | not measured: {r['reason']} |")
+            lines.append(f"| {r['config']} | n/a | n/a | n/a | n/a | n/a | - | not measured: {r['reason']} |")
             continue
         fell_back = r["fallbacks"] if r["rerank_provider"] else "-"
         lines.append(
-            f"| {r['config']} | {r[recall]:.3f} | {r['mrr']:.3f} | {r['latency_p50_s']:.3f} | "
+            f"| {r['config']} | {r[recall]:.3f} | {r[f'complete@{top_k}']:.3f} | {r['mrr']:.3f} | "
+            f"{r['latency_p50_s']:.3f} | "
             f"{r['latency_p95_s']:.3f} | {r['latency_samples']} | {fell_back} |"
         )
 
@@ -286,24 +345,66 @@ def _render_markdown(results: list[dict], *, top_k: int, meta: dict) -> str:
             "for the LLM and verifier.",
         ]
 
-    kinds = sorted({k for r in measured for k in r["mrr_by_kind"]})
+    kinds = sorted({k for r in measured for k in r["by_kind"]})
     if kinds:
-        lines += ["", "## MRR by question kind", "", "| Config | " + " | ".join(kinds) + " |"]
-        lines.append("| --- |" + " --- |" * len(kinds))
+        sizes = next(iter(measured))["by_kind"]
+        lines += [
+            "",
+            "## By question kind (recall@k / complete@k / MRR)",
+            "",
+            "`complete` needs every passage the answer depends on (both sides of a comparison, both steps of "
+            "a chain; one row for a price range). For single-passage kinds it equals recall.",
+            "",
+            "| Config | " + " | ".join(f"{k} (n={sizes[k]['n']})" for k in kinds) + " |",
+            "| --- |" + " --- |" * len(kinds),
+        ]
         for r in measured:
-            lines.append(f"| {r['config']} | " + " | ".join(f"{r['mrr_by_kind'][k]:.3f}" for k in kinds) + " |")
+            cells = [
+                f"{r['by_kind'][k]['recall']:.2f} / {r['by_kind'][k]['complete']:.2f} / {r['by_kind'][k]['mrr']:.2f}"
+                for k in kinds
+            ]
+            lines.append(f"| {r['config']} | " + " | ".join(cells) + " |")
+
+    scored = [r for r in measured if r.get("top1_score", {}).get("unanswerable_mean") is not None]
+    if scored:
+        lines += [
+            "",
+            "## Unanswerable questions: can the score tell?",
+            "",
+            "Mean score of the top hit for questions that have an answer vs. ones that have none, and the "
+            "chance that an answerable question's top score beats an unanswerable one's (AUC; 0.5 = no "
+            "signal, 1.0 = a threshold separates them). The score is the reranker's when rerank is on, "
+            "otherwise the fused retrieval score, so only rows with the same scale are comparable.",
+            "",
+            "| Config | answerable top-1 | unanswerable top-1 | AUC |",
+            "| --- | --- | --- | --- |",
+        ]
+        for r in scored:
+            t = r["top1_score"]
+            lines.append(
+                f"| {r['config']} | {t['answerable_mean']:.3f} | {t['unanswerable_mean']:.3f} | "
+                f"{t['separation_auc']:.3f} |"
+            )
 
     lines += [
         "",
         "## Rank of the first relevant chunk, per question",
         "",
-        f"`-` means no relevant chunk in the top {top_k}. Rank 1 is best.",
+        f"`-` means no relevant chunk in the top {top_k}. Rank 1 is best. A trailing `*` marks a case whose "
+        "evidence is incomplete (a comparison missing one side, a chain missing one step). Unanswerable "
+        "questions show the top hit's score instead of a rank.",
         "",
         "| Question | Kind | " + " | ".join(r["config"] for r in measured) + " |",
         "| --- | --- |" + " --- |" * len(measured),
     ]
     for case in RETRIEVAL_CASES:
-        cells = [str(r["ranks"][case.case_id] or "-") for r in measured]
+        cells = []
+        for r in measured:
+            if not case.answerable:
+                cells.append(f"score {r['top1_by_case'][case.case_id]:.3f}")
+                continue
+            cell = str(r["ranks"][case.case_id] or "-")
+            cells.append(cell if r["complete"][case.case_id] else cell + "*")
         lines.append(f"| {case.case_id} | {case.kind} | " + " | ".join(cells) + " |")
 
     lines += [
@@ -312,11 +413,16 @@ def _render_markdown(results: list[dict], *, top_k: int, meta: dict) -> str:
         "",
         "- Corpus: every `.docx` in `seed-data/documents/internal` and `public` (the conflict demo is left "
         "out), parsed and chunked with the production chunker, indexed into a throw-away Qdrant collection "
-        "with both dense and BM25 vectors. Questions are not scoped to a project, so near-identical "
-        "templates of 17 projects compete with each other.",
-        "- A returned chunk is relevant when its document title contains the case's `relevant_doc` and its "
-        "text contains `relevant_text` (`eval/golden_dataset.py::RETRIEVAL_CASES`). Rank counts the first "
-        "relevant chunk among the chunks `retrieve` returns.",
+        "with both dense and BM25 vectors, embedded through the production `texts_for_embedding` (so the "
+        "title header is on or off exactly as in the header flag above). Questions are never scoped to a "
+        "project, which is the worst case: production scopes a question that names exactly one project, "
+        "so these numbers understate it for single-project questions and match it for comparisons, "
+        "no-name questions and price ranges. Follow-ups are retrieved with the chat history folded in by "
+        "`agent_pipeline._retrieval_query`.",
+        "- A returned chunk is relevant when its document title contains an evidence pair's document and its "
+        "text contains the pair's phrase (`eval/golden_dataset.py::RETRIEVAL_CASES`). Rank counts the first "
+        "relevant chunk among the chunks `retrieve` returns; unanswerable questions are left out of "
+        "recall and MRR.",
         f"- Latency is one `retrieve` call: query embedding, Qdrant and rerank, without the LLM. The chat "
         f"budget is {budget}s end to end. Query-embedding cache is cleared before each call. p95 over "
         "few samples is close to the maximum.",
@@ -397,7 +503,13 @@ def main() -> int:
         "longer to be measured at all",
     )
     parser.add_argument("--out", type=Path, default=Path("eval/results"))
+    parser.add_argument(
+        "--no-header",
+        action="store_true",
+        help="embed chunks without the document-title header, to reproduce the earlier baseline",
+    )
     args = parser.parse_args()
+    settings.chunk_context_header_enabled = not args.no_header
     if args.rerank_timeout is not None:
         settings.rerank_local_timeout_seconds = args.rerank_timeout
 
@@ -413,7 +525,7 @@ def main() -> int:
             raise SystemExit(f"No reranker server at {settings.rerank_base_url}")
         stored = cached["query_vectors"]
         # The embeddings server is not running in this phase: serve the stored vectors.
-        rag_service.embed_query = lambda query: stored[query]["vector"]  # type: ignore[assignment]
+        rag_service.embed_query = lambda query: stored[query]["vector"]
         embed_seconds = {query: item["seconds"] for query, item in stored.items()}
         # Not deleted on failure: a run that dies half way (or is cut off) must not cost the
         # index, which needs the embeddings server to rebuild.
@@ -451,6 +563,8 @@ def main() -> int:
         meta = {
             "when": datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC"),
             "cases": len(RETRIEVAL_CASES),
+            "unanswerable": sum(1 for case in RETRIEVAL_CASES if not case.answerable),
+            "header": settings.chunk_context_header_enabled,
             "chunks": sum(len(texts) for texts in corpus.values()),
             "documents": len(corpus),
             "embedding": f"{settings.embedding_provider}:{settings.embedding_model}",

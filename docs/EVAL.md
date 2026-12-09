@@ -15,26 +15,45 @@ Retrieval chỉ là một lớp. Cả bốn lớp bổ sung cho nhau, vì mỗi 
 
 ## Bộ câu hỏi
 
-**25 câu hỏi retrieval**, định nghĩa trong [eval/golden_dataset.py](../eval/golden_dataset.py) dưới tên `RETRIEVAL_CASES` (kiểu `RetrievalCase`). Chia theo loại câu hỏi:
+**82 câu hỏi retrieval** trong [eval/golden_dataset.py](../eval/golden_dataset.py) dưới tên `RETRIEVAL_CASES` (kiểu `RetrievalCase`): 25 câu gốc (đơn giản, nêu tên dự án, diễn đạt gần với tài liệu) và 57 câu khó thêm sau khi lần đo đầu cho thấy bộ gốc quá dễ.
 
 | Loại | Số câu | Ý nghĩa |
 | --- | --- | --- |
-| `price` | 5 | Giá và diện tích theo loại căn, phụ thuộc vào con số và mã căn (2PN, 3PN, studio) |
+| `price` | 5 | Giá và diện tích theo loại căn |
 | `policy` | 10 | Chính sách bán hàng: chiết khấu, vay, đợt thanh toán, quà tặng |
-| `overview` | 10 | Thông tin giới thiệu: chủ đầu tư, bàn giao, tiện ích, vị trí |
+| `overview` | 10 | Giới thiệu: chủ đầu tư, bàn giao, tiện ích, vị trí |
+| `compare` | 8 | So sánh nhiều dự án trong một câu, cần đoạn của **cả hai** bên. Ví dụ "So sánh giá căn 2 ngủ The Beverly và The London" |
+| `followup` | 8 | Câu ngắn chỉ hiểu được nhờ lịch sử chat. Ví dụ "Còn căn 3 ngủ thì sao?" sau một câu về The Beverly |
+| `no_project` | 8 | Mô tả dự án nhưng không nêu tên. Ví dụ "Dự án nào có tháp đồng hồ làm biểu tượng?" |
+| `paraphrase` | 6 | Cùng thông tin, diễn đạt khác tài liệu. Ví dụ "Mua The Palma xong bao giờ vào ở được?" |
+| `typo` | 7 | Không dấu hoặc sai chính tả, như gõ trên điện thoại. Ví dụ "gia can 2 ngu the beverly" |
+| `price_range` | 7 | Hỏi theo ngân sách, không nêu dự án. Ví dụ "Căn 2 ngủ dưới 4 tỷ có những dự án nào?" |
+| `unanswerable` | 7 | Không có đáp án trong tài liệu (mỗi chủ đề đã grep để chắc là vắng). Ví dụ "Phí quản lý hàng tháng của The Beverly là bao nhiêu?" |
+| `two_step` | 6 | Đoạn thứ hai chỉ tìm được sau khi đoạn đầu cho biết dự án. Ví dụ "Dự án có tháp đồng hồ biểu tượng thì vay 70% được ân hạn nợ gốc đến khi nào?" |
 
-Câu hỏi trải trên 6 dự án (The Palma, Hải Âu, shop HA08, The Beverly, The Zurich, The Pavilion). **Câu hỏi không gắn với dự án nào** (không truyền `project_id`), nên 17 dự án có tài liệu cùng khuôn mẫu phải cạnh tranh với nhau. Đây là tình huống khó có chủ đích.
+**Câu hỏi không gắn với dự án nào** (không truyền `project_id`), nên 17 dự án có tài liệu cùng khuôn mẫu phải cạnh tranh với nhau. Đây là trường hợp xấu nhất: production giới hạn phạm vi khi câu hỏi nêu đúng một dự án, nên con số bên dưới đánh giá thấp kết quả của câu một dự án và gần đúng với câu so sánh, không nêu tên hoặc theo ngân sách.
+
+Câu `followup` được tìm bằng chuỗi mà production dựng (`agent_pipeline._retrieval_query` gộp lịch sử vào câu ngắn), không phải câu trần.
 
 Ngoài ra `GOLDEN_CASES` trong cùng file có 8 ca cho lớp golden regression. Chúng giả lập retrieval nên không dùng cho phép đo ở đây.
 
 ## Golden dataset ghi gì
 
-Mỗi câu hỏi ghi **đoạn tài liệu đúng** bằng hai trường:
+Mỗi câu hỏi ghi **đoạn tài liệu đúng** là một cặp:
 
 - `relevant_doc`: một chuỗi con của tên tài liệu (với bộ mẫu, tên tài liệu là tên file không có đuôi).
 - `relevant_text`: một cụm từ mà đoạn trả về phải chứa nguyên văn.
 
 Một đoạn trả về được tính là **đúng** khi thỏa cả hai điều kiện. Nhờ vậy đoạn cùng khuôn mẫu của dự án khác không được tính, đoạn đúng tài liệu nhưng sai mục cũng không.
+
+Các loại khó dùng thêm bốn trường (đều có mặc định, nên 25 câu gốc không đổi):
+
+| Trường | Ý nghĩa |
+| --- | --- |
+| `also` | Các cặp bằng chứng khác. Câu so sánh và chuỗi hai bước cần cả hai cặp |
+| `evidence_mode` | `"all"` (mặc định): phải tìm thấy mọi cặp. `"any"`: một cặp là đủ, dùng cho khoảng giá vì nhiều dự án cùng phù hợp |
+| `history` | Các lượt chat trước câu hỏi, dạng (người gửi, nội dung) |
+| `answerable` | `False` cho câu không có đáp án. Không có bằng chứng, được chấm bằng điểm của đoạn đầu tiên thay vì thứ hạng |
 
 Ví dụ:
 
@@ -46,29 +65,39 @@ RetrievalCase(
     relevant_text="8,5%",
     kind="policy",
 )
-RetrievalCase(
-    "beverly-early-bird",
-    "Early Bird của The Beverly chiết khấu bao nhiêu và cho bao nhiêu căn đầu tiên?",
-    relevant_doc="The_Beverly_Bang_gia",
-    relevant_text="Early Bird chiết khấu 4% cho 150 căn đầu tiên",
-    kind="policy",
+RetrievalCase(                      # so sánh: cần đoạn của cả hai dự án
+    "cmp-beverly-london-2br",
+    "So sánh giá căn 2 ngủ The Beverly và The London",
+    "The_Beverly_Bang_gia", "3,1 tỷ – 4,2 tỷ", "compare",
+    also=(("The_London_Bang_gia", "3,7 tỷ – 4,1 tỷ"),),
 )
-RetrievalCase(
-    "pavilion-p4-floors",
-    "Tòa P4 The Pavilion có bao nhiêu tầng nổi và tầng hầm?",
-    relevant_doc="The_Pavilion_Gioi_thieu",
-    relevant_text="30 tầng nổi và 2 tầng hầm",
-    kind="overview",
+RetrievalCase(                      # hỏi nối tiếp: có lịch sử chat
+    "fu-beverly-3br",
+    "Còn căn 3 ngủ thì sao?",
+    "The_Beverly_Bang_gia", "5,3 tỷ – 6,5 tỷ", "followup",
+    history=(
+        ("customer", "Căn 2 ngủ The Beverly giá bao nhiêu?"),
+        ("agent", "Dạ căn 2 ngủ The Beverly có giá từ 3,1 tỷ đến 4,2 tỷ ạ."),
+    ),
+)
+RetrievalCase(                      # khoảng giá: một trong các dòng là đủ
+    "pr-2br-under-4b",
+    "Căn 2 ngủ dưới 4 tỷ có những dự án nào?",
+    "The_Zenpark_Bang_gia", "3 tỷ – 3,5 tỷ", "price_range",
+    also=(("The_Zurich_Bang_gia", "2,5 tỷ – 3,5 tỷ"), ...),
+    evidence_mode="any",
 )
 ```
 
-Script **dừng ngay** nếu có câu hỏi nào không có đoạn nào trong chỉ mục thỏa cả hai điều kiện. Nhờ vậy lỗi gõ sai trong dataset không bị nhầm thành một lần retrieval trượt.
+Script **dừng ngay** nếu có cặp bằng chứng nào không khớp đoạn nào trong chỉ mục. Nhờ vậy lỗi gõ sai trong dataset không bị nhầm thành một lần retrieval trượt.
 
 ## Tập tài liệu được đo
 
 Toàn bộ file `.docx` trong [seed-data/documents/internal](../seed-data/documents/internal) và [seed-data/documents/public](../seed-data/documents/public): 34 tài liệu (17 bảng giá và chính sách, 17 giới thiệu dự án), **136 đoạn** sau khi cắt bằng chunker của production (`chunk_sections`). Thư mục `conflict-demo` bị loại vì chứa phiên bản chồng chéo của tài liệu Beverly.
 
 Các tài liệu có cấu trúc giống nhau giữa các dự án, chỉ khác số liệu. Vì thế đây là ca kiểm tra tốt cho các câu hỏi dựa vào con số và mã.
+
+Mỗi chunk được embed qua đúng hàm production `texts_for_embedding`: có tiêu đề (tên tài liệu) thì embed "tiêu đề + nội dung" cho cả dense lẫn BM25, nhưng payload lưu nguyên nội dung gốc. Cờ `--no-header` tái hiện cách làm cũ.
 
 Chỉ mục được dựng vào một collection tạm (`eval_retrieval`) trên Qdrant, tách khỏi dữ liệu thật, và bị xóa sau khi đo.
 
@@ -78,14 +107,14 @@ Chỉ mục được dựng vào một collection tạm (`eval_retrieval`) trên
 | --- | --- |
 | dense only | Chỉ tìm theo vector ngữ nghĩa (bge-m3, 1024 chiều) |
 | hybrid | Dense + BM25 (`Qdrant/bm25`), gộp bằng RRF |
-| hybrid + Cohere rerank | Hybrid, rồi Cohere Rerank v3.5 sắp xếp lại ứng viên |
+| hybrid + Cohere rerank | Hybrid, rồi Cohere Rerank v3.5 sắp xếp lại ứng viên (đo với timeout 30 s: `-e COHERE_RERANK_TIMEOUT_SECONDS=30`) |
 | hybrid + local rerank | Hybrid, rồi `BAAI/bge-reranker-v2-m3` chạy tự host qua text-embeddings-inference |
 
 Mọi cấu hình đều gọi thẳng `rag_service.retrieve` thật với `top_k = 5`. Retriever lấy dư `top_k × 4 = 20` ứng viên trước khi rerank (`OVERFETCH_FACTOR`). Cờ `RERANK_ENABLED`, `RERANK_PROVIDER`, `HYBRID_SEARCH_ENABLED` do script tự đặt cho từng cấu hình, nên giá trị trong `.env` không ảnh hưởng.
 
 ## Đo cái gì và tính thế nào
 
-Gọi `N = 25` là số câu hỏi, `k = 5`.
+Gọi `N = 75` là số câu **có đáp án** (7 câu không đáp án bị loại khỏi recall và MRR), `k = 5`.
 
 **Rank của câu hỏi q** là vị trí (từ 1) của đoạn đúng đầu tiên trong `k` đoạn trả về, hoặc `0` nếu không có đoạn nào đúng.
 
@@ -95,6 +124,8 @@ Gọi `N = 25` là số câu hỏi, `k = 5`.
 recall@k = (1/N) × Σ 1[rank_q > 0]
 ```
 
+**complete@k**: tỷ lệ câu hỏi mà top k chứa **mọi** đoạn đáp án cần. Câu so sánh cần cả hai bên, chuỗi hai bước cần cả hai bước (`evidence_mode="all"`); câu khoảng giá chỉ cần một dòng (`"any"`). Với câu một đoạn thì bằng recall@k. Chỉ số này lộ ra chỗ recall che đi: tìm thấy một nửa bằng chứng vẫn tính là "có".
+
 **MRR** (mean reciprocal rank): trung bình nghịch đảo thứ hạng của đoạn đúng đầu tiên. Đoạn đúng xếp càng cao thì điểm càng gần 1, không có thì tính 0.
 
 ```
@@ -103,7 +134,9 @@ MRR = (1/N) × Σ (1 / rank_q)        (rank_q = 0 thì số hạng là 0)
 
 Ví dụ: ba câu có rank 1, 2 và không tìm thấy thì MRR = (1 + 0,5 + 0) / 3 = 0,5.
 
-**Độ trễ p50 và p95**: thời gian của một lần gọi `retrieve` (nhúng câu hỏi + Qdrant + rerank, **không** gồm LLM). Mẫu được sắp tăng dần, lấy phần tử ở chỉ số `round(p/100 × (n − 1))`. Bộ nhớ đệm embedding của câu hỏi được xóa trước mỗi lần gọi để không đo thấp hơn thực tế. Với ít mẫu (25 mẫu), p95 gần với giá trị lớn nhất.
+**Độ trễ p50 và p95**: thời gian của một lần gọi `retrieve` (nhúng câu hỏi + Qdrant + rerank, **không** gồm LLM). Mẫu được sắp tăng dần, lấy phần tử ở chỉ số `round(p/100 × (n − 1))`. Bộ nhớ đệm embedding của câu hỏi được xóa trước mỗi lần gọi để không đo thấp hơn thực tế. Với ít mẫu, p95 gần với giá trị lớn nhất.
+
+**Điểm top-1 và AUC** (câu không đáp án): lấy điểm `score` của đoạn đầu tiên cho từng câu, rồi AUC = xác suất điểm của một câu có đáp án cao hơn điểm của một câu không có đáp án (hòa tính 0,5). 0,5 là không phân biệt được, 1,0 là một ngưỡng tách hoàn toàn. Điểm là của reranker khi bật rerank, ngược lại là điểm hợp nhất của retriever, nên chỉ so được giữa các dòng cùng thang.
 
 **Fell back** (chỉ với rerank): số lần gọi mà provider lỗi (quá thời gian, hết quota, server tắt) nên hệ thống rơi về heuristic. Nếu khác 0 thì điểm của dòng đó trộn kết quả có rerank và không có rerank, nên không đáng tin.
 
@@ -163,54 +196,95 @@ Chạy giai đoạn 2:
 
 ## Kết quả
 
-Lần chạy ngày 2026-12-09: embedding `BAAI/bge-m3`, 25 câu hỏi, 136 đoạn, top_k = 5.
+Lần chạy ngày 2026-12-09: embedding `BAAI/bge-m3`, 82 câu hỏi (75 có đáp án, 7 không), 136 đoạn, top_k = 5. Cohere chạy với timeout 30 s (xem lưu ý về độ trễ bên dưới). Báo cáo gốc: [retrieval_eval.md](../eval/results/retrieval_eval.md) (có tiêu đề chunk) và [retrieval_eval_no_header.md](../eval/results/retrieval_eval_no_header.md) (không có, tức cách làm trước đây).
 
-| Cấu hình | recall@5 | MRR | p50 (s) | p95 (s) | Số lần gọi | Rơi về heuristic |
-| --- | --- | --- | --- | --- | --- | --- |
-| dense only | 0,880 | 0,753 | 0,096 | 0,189 | 75 | - |
-| hybrid (dense + BM25, RRF) | 0,920 | 0,840 | 0,085 | 0,113 | 75 | - |
-| hybrid + Cohere rerank | 1,000 | 0,824 | 0,745 | 1,286 | 25 | 0 |
-| hybrid + local bge-reranker-v2-m3 | 0,960 | 0,893 | 42,328 | 53,576 | 25 | 0 |
+### Tiêu đề trong chunk: trước và sau
 
-MRR theo loại câu hỏi:
+Cùng 82 câu, cùng chỉ mục, chỉ khác việc mỗi chunk có được gắn tên tài liệu khi embed hay không (`--no-header`):
 
-| Cấu hình | overview | policy | price |
+| Cấu hình | recall@5 | complete@5 | MRR |
 | --- | --- | --- | --- |
-| dense only | 0,900 | 0,483 | 1,000 |
-| hybrid | 0,950 | 0,700 | 0,900 |
-| hybrid + Cohere rerank | 0,933 | 0,707 | 0,840 |
-| hybrid + local bge-reranker-v2-m3 | 0,950 | 0,883 | 0,800 |
+| dense, không tiêu đề | 0,747 | 0,720 | 0,644 |
+| dense, **có tiêu đề** | 0,907 | 0,893 | 0,755 |
+| hybrid, không tiêu đề | 0,827 | 0,773 | 0,707 |
+| hybrid, **có tiêu đề** | **0,947** | **0,893** | **0,821** |
+| hybrid + Cohere, không tiêu đề | 0,907 | 0,853 | 0,783 |
+| hybrid + Cohere, **có tiêu đề** | 0,880 | 0,827 | 0,768 |
 
-Độ trễ của reranker local gồm cả thời gian nhúng câu hỏi lưu từ giai đoạn 1 (xem phần giai đoạn ở trên). Cả 25 lần gọi đều có rerank thật, không lần nào rơi về heuristic. Máy đo: CPU 16 luồng, Docker được cấp khoảng 10 GB RAM, không GPU.
+Với hybrid, tiêu đề nâng recall@5 thêm 0,12, complete@5 thêm 0,12 và MRR thêm 0,11, không tốn độ trễ (p95 0,11 s). Một đoạn nằm giữa bảng giá không nhắc tên dự án, nên trước đây 17 khuôn mẫu giống nhau không phân biệt được. Tiêu đề trả lại tên dự án cho từng đoạn, cho cả dense lẫn BM25.
 
-### Kết luận theo quy tắc
+MRR của hybrid theo loại câu (không tiêu đề → có tiêu đề):
 
-| Reranker | Chênh so với hybrid | Phán quyết |
+| Loại | MRR | complete@5 |
 | --- | --- | --- |
-| Cohere Rerank v3.5 | MRR −0,016, recall@5 +0,080, p95 1,29 s | **DROP**: MRR không tăng, không đạt ngưỡng +0,05 |
-| bge-reranker-v2-m3 (local, CPU) | MRR +0,053, recall@5 +0,040, p95 53,6 s | **TOO SLOW**: tăng đủ ngưỡng nhưng chậm gấp hơn 20 lần mức cho phép (2,5 s) |
+| `paraphrase` | 0,33 → 0,78 | 0,33 → 1,00 |
+| `policy` | 0,70 → 0,95 | 0,80 → 1,00 |
+| `compare` | 0,73 → 0,94 | 0,62 → 0,88 |
+| `followup` | 0,75 → 0,92 | 0,75 → 1,00 |
+| `typo` | 0,55 → 0,69 | 0,71 → 0,86 |
+| `price_range` | 0,55 → 0,66 | 1,00 → 1,00 |
+| `no_project` | 0,88 → **0,65** | 1,00 → **0,88** |
+| `two_step` | 0,58 → 0,58 | 0,33 → **0,17** |
 
-Diễn giải:
+Hai loại không được lợi:
 
-- **Hybrid là bước nhảy lớn nhất.** BM25 thêm vào dense nâng MRR từ 0,753 lên 0,840 và recall@5 từ 0,88 lên 0,92, gần như không tốn thời gian (p95 0,11 s). Nhóm hưởng lợi nhiều nhất là `policy` (MRR 0,48 lên 0,70), nơi câu hỏi chứa con số và từ khóa chính xác.
-- **Cohere** đưa hai câu mà hybrid trượt hẳn (`beverly-installments`, `beverly-loan`) vào top 5 (rank 5), nên recall tăng lên 1,0. Nhưng nó đẩy tụt một số câu đang đúng (`hai-au-deposit` từ rank 1 xuống 3, `beverly-3br-area` từ 2 xuống 5), nên MRR giảm nhẹ. Mỗi câu tốn thêm khoảng 0,7 giây. Chênh lệch này là hai ba câu trên 25, nằm trong nhiễu.
-- **bge-reranker-v2-m3** cho chất lượng tốt nhất ở nhóm `policy` (MRR 0,883, đưa cả hai câu Beverly lên rank 1) nhưng lại trượt `beverly-3br-area` và giảm ở nhóm `price` (0,800). Điểm tăng tổng thể (+0,053) chỉ vừa chạm ngưỡng.
-- **Vì sao local chậm**: mỗi câu rerank 20 đoạn, mỗi đoạn tới 3200 ký tự (khoảng 1000 token), tức khoảng 20 nghìn token qua một model 568 triệu tham số trên CPU. Muốn dùng được cần GPU, hoặc giảm số ứng viên và độ dài đoạn đưa vào reranker. Cách giảm này chưa được đo nên chưa biết ảnh hưởng đến chất lượng.
+- **`no_project` giảm.** Khi câu hỏi mô tả đặc điểm mà không nêu tên ("chung cư nào có bể bơi 50m"), tên tài liệu lặp lại ở mọi đoạn là nhiễu, không phải tín hiệu. `np-pool-50m` mất đoạn đúng khỏi top 5. Đây là cái giá thật của tiêu đề.
+- **`two_step` không đổi.** Câu cần hai đoạn từ hai tài liệu khác nhau (giới thiệu rồi bảng giá). Một lần truy vấn gần như không bao giờ mang về cả hai: complete@5 chỉ 0,17. Đây là chỗ query decomposition hoặc truy vấn hai bước có thể giúp, chưa được thử.
+
+### Tổng hợp (có tiêu đề)
+
+| Cấu hình | recall@5 | complete@5 | MRR | p50 (s) | p95 (s) | Số lần gọi | Rơi về heuristic |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| dense only | 0,907 | 0,893 | 0,755 | 0,081 | 0,118 | 246 | - |
+| hybrid (dense + BM25, RRF) | 0,947 | 0,893 | 0,821 | 0,080 | 0,111 | 246 | - |
+| hybrid + Cohere rerank | 0,880 | 0,827 | 0,768 | 0,694 | 2,786 | 82 | 0 |
+
+`complete@5` đòi mọi đoạn mà đáp án cần (cả hai bên của câu so sánh, cả hai bước của chuỗi; một dòng với khoảng giá). Với câu một đoạn thì bằng recall.
+
+### Cohere sau khi có tiêu đề
+
+Cohere không còn lợi. Không tiêu đề, Cohere nâng hybrid từ MRR 0,707 lên 0,783 (+0,076) và recall từ 0,827 lên 0,907. Có tiêu đề, hybrid đã đạt 0,821 và Cohere **làm giảm** xuống 0,768 (−0,053), recall giảm 0,067. Tiêu đề đã làm phần việc mà rerank từng làm hộ, tức là phân biệt dự án.
+
+Cohere kéo xuống chủ yếu ở các câu mà đáp án là một dòng ngắn trong bảng hoặc chính sách: `beverly-loan` (rank 1 → không có), `fu-palma-developer`, `fu-beverly-discount`, `ty-haiau-deposit`, `pp-saobien-lump-sum` (đều từ top 5 thành không có). Nó giúp ở câu `no_project`, `price_range` và `two_step`: `ts-pool-50m-discount`, `ts-capitaland-handover` (từ không có thành rank 1), `np-clock-tower`, `pr-studio-1-5b`.
+
+Mẫu vẫn nhỏ (82 câu, 18 câu Cohere tệ hơn hybrid, 14 câu tốt hơn), nên đây là xu hướng, không phải kết luận chắc.
+
+**Độ trễ Cohere.** p95 là 2,79 s, vượt nhiều so với 0,89 s ở lần không tiêu đề: một vài lần gọi chậm đột biến do mạng. Timeout Cohere của production mặc định 1,5 s (`COHERE_RERANK_TIMEOUT_SECONDS`), và lần chạy đầu với timeout đó có 3 trên 82 lần quá hạn, rơi về heuristic. Nghĩa là ở production, rerank sẽ đôi khi bị bỏ qua thay vì làm chậm chat.
+
+### Câu không có đáp án
+
+Điểm của đoạn đầu tiên có tách được câu có đáp án khỏi câu không có không? AUC là xác suất một câu có đáp án có điểm top-1 cao hơn một câu không có (0,5 = không phân biệt, 1,0 = một ngưỡng tách được hoàn toàn).
+
+| Cấu hình | top-1 (có đáp án) | top-1 (không có) | AUC |
+| --- | --- | --- | --- |
+| dense only | 0,814 | 0,801 | 0,610 |
+| hybrid | 0,776 | 0,676 | 0,677 |
+| hybrid + Cohere | 0,651 | 0,442 | 0,779 |
+
+Điểm của hybrid và dense gần như không phân biệt được (0,61 đến 0,68), nên không thể dựa vào ngưỡng điểm retrieval để từ chối. Điểm Cohere tách tốt hơn (0,78) nhưng không đủ tin cậy: câu "Vinhomes Smart City có chiết khấu gì" đạt 0,62 vì khớp từ "chiết khấu", trong khi 34 trong 75 câu có đáp án có điểm top-1 thấp hơn mức đó (thấp nhất 0,08). Việc từ chối vẫn phải dựa vào bước kiểm chứng sau LLM, không phải ngưỡng retrieval.
+
+### Phép đo cũ (25 câu gốc, không tiêu đề) để tham khảo
+
+| Cấu hình | recall@5 | MRR | p95 (s) |
+| --- | --- | --- | --- |
+| hybrid | 0,920 | 0,840 | 0,113 |
+| hybrid + Cohere | 1,000 | 0,824 | 1,286 |
+| hybrid + bge-reranker-v2-m3 (local, CPU) | 0,960 | 0,893 | 53,576 |
+
+Bộ 25 câu này quá dễ: hybrid đã đạt 0,92, nên không lộ ra điểm yếu về tên dự án. Reranker local chưa được đo lại trên bộ mới vì quá chậm trên CPU (xem bên dưới) và server của nó đã tắt.
 
 ### Hệ quả cho cấu hình
 
-- Hybrid nên luôn bật: có lợi rõ, gần như không tốn độ trễ.
-- Rerank bằng model local trên CPU không dùng được trong luồng chat.
-- Cohere là lựa chọn duy nhất khả thi về độ trễ nhưng bằng chứng chưa rõ ràng: lợi ở recall, thiệt ở thứ hạng. Theo quy tắc ở trên thì không đạt.
-
-### Quyết định
-
-- **Giữ rerank Cohere** (`RERANK_ENABLED=true`, `RERANK_PROVIDER=cohere` trong `render.yaml`). Đây là quyết định có chủ đích, trái với phán quyết DROP của quy tắc: đưa đúng đoạn vào ngữ cảnh (recall@5 từ 0,92 lên 1,00) được ưu tiên hơn thứ hạng của đoạn đó, với cái giá khoảng 0,7 giây mỗi câu, nằm trong ngân sách. Nên đo lại khi có thêm tài liệu thật, vì chênh lệch MRR hiện chỉ là hai ba câu.
-- **Tắt reranker local.** Container `reranker` không chạy và không nằm trong luồng chat, `RERANK_PROVIDER` mặc định là `cohere`. Mã provider `local` được giữ lại để dùng khi có GPU hoặc khi đã giảm số ứng viên và độ dài đoạn, nhưng phải được đo lại bằng `scripts/eval_retrieval.py` trước khi bật.
+- **Bật tiêu đề chunk** (`CHUNK_CONTEXT_HEADER_ENABLED=true`, mặc định mới) và **nạp lại mọi tài liệu đã có** bằng `scripts/reindex_documents.py`. Đây là cải thiện lớn nhất đo được ở cả hai đợt.
+- Hybrid nên luôn bật.
+- Rerank bằng model local trên CPU không dùng được trong luồng chat (p95 53,6 s trên 25 câu gốc).
+- **Cohere cần được xem lại.** Trên bộ mới, có tiêu đề, Cohere không đạt quy tắc giữ (MRR −0,053) và làm giảm recall. Quyết định trước đó (giữ Cohere vì recall@5 tăng từ 0,92 lên 1,00) dựa trên bộ 25 câu không tiêu đề và không còn đúng trên dữ liệu mới. Bài học: nếu tắt Cohere thì mất lợi ở `no_project`, `price_range` và `two_step`; nếu giữ thì mất ở câu một dòng ngắn. Đề xuất: đo lại trên tài liệu thật trước khi quyết định, và cân nhắc chỉ rerank khi không có dự án nào được nêu tên (vì đó là chỗ nó có lợi). Cấu hình hiện tại **chưa bị đổi**.
 
 ## Hạn chế
 
-- Mẫu nhỏ (25 câu, 136 đoạn): chênh lệch một hai câu nằm trong nhiễu. Dùng bảng này như bài kiểm tra hồi quy, không phải benchmark.
-- Câu hỏi và đáp án đều do người viết dựa trên tài liệu mẫu. Tài liệu mẫu ngắn và cùng khuôn mẫu, nên số liệu không đại diện cho tài liệu thật dài và lộn xộn hơn.
-- Độ trễ đo trên một máy, không có tải đồng thời.
+- Mẫu nhỏ (82 câu, 136 đoạn): chênh lệch vài câu nằm trong nhiễu. Mỗi loại chỉ có 5 đến 10 câu, nên số theo loại là gợi ý, không phải kết luận.
+- Câu hỏi và đáp án đều do người viết dựa trên tài liệu mẫu, và câu khó mới được viết sau khi đã biết hệ thống trượt ở đâu. Chúng đo đúng những điểm yếu đó, nhưng chưa phải câu hỏi thật của khách. Nên bổ sung bằng log hội thoại thật.
+- Tài liệu mẫu ngắn và cùng khuôn mẫu, nên số liệu không đại diện cho tài liệu thật dài và lộn xộn hơn.
+- Câu hỏi không được giới hạn theo dự án (xem phần Bộ câu hỏi), nên đây là mốc xấu nhất cho câu một dự án.
+- Độ trễ đo trên một máy, không có tải đồng thời, và độ trễ Cohere phụ thuộc mạng.
 - Chỉ đo bước tìm đoạn. Câu trả lời cuối còn phụ thuộc vào LLM và bước kiểm chứng, được đo ở các lớp khác (bảng đầu tài liệu).
