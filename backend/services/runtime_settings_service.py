@@ -219,6 +219,20 @@ GROUPS: tuple[GroupSpec, ...] = (
         ),
     ),
     GroupSpec(
+        "chunk_context",
+        "Tiêu đề ngữ cảnh cho chunk",
+        "Gắn tên tài liệu và tên phân khu vào đầu mỗi chunk khi tạo embedding và BM25, để chunk giữa tài liệu "
+        "vẫn biết mình thuộc dự án nào. Đổi tùy chọn này cần nạp lại (reindex) tài liệu đã có.",
+        (
+            FieldSpec(
+                "chunk_context_header_enabled",
+                "Bật tiêu đề ngữ cảnh",
+                "bool",
+                impact="reindex",
+            ),
+        ),
+    ),
+    GroupSpec(
         "rerank",
         "Rerank",
         "Sắp xếp lại kết quả tìm được. Cohere cần khóa API, local dùng máy chủ bge-reranker-v2-m3 "

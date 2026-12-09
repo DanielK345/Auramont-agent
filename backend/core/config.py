@@ -87,6 +87,10 @@ class Settings(BaseSettings):
     qdrant_timeout_seconds: int = Field(default=5, ge=1, le=60)
 
     hybrid_search_enabled: bool = False
+    # Prefix every chunk with its document title (and subdivision names) before embedding and
+    # BM25. A chunk from the middle of a price sheet never names its project, so without this
+    # the 17 near-identical templates are indistinguishable. Changing it requires a reindex.
+    chunk_context_header_enabled: bool = True
     sparse_model_name: str = "Qdrant/bm25"
 
     rerank_enabled: bool = False

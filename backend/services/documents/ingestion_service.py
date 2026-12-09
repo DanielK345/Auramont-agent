@@ -417,6 +417,32 @@ def _classify_document_with_catalog(
     return classify_document(filename, raw_text)
 
 
+def context_header(document: Document) -> str:
+    """The line prefixed to every chunk when it is embedded: document title, then subdivisions.
+
+    Built from the filename (extension and underscores dropped) because that is what names the
+    project; subdivision names add the accented Vietnamese spelling a user is likelier to type.
+    """
+    title = re.sub(r"\.(docx|pdf)$", "", document.title or "", flags=re.IGNORECASE)
+    title = re.sub(r"[_\s]+", " ", title).strip()
+    names = [name.strip() for name in (document.subdivision_names or []) if name and name.strip()]
+    parts = [title] if title else []
+    parts.extend(name for name in names if name.casefold() not in title.casefold())
+    return " | ".join(parts)
+
+
+def texts_for_embedding(document: Document, chunks: list) -> list[str]:
+    """Chunk texts as they are embedded; the stored payload keeps the original text.
+
+    The header goes into the dense and the BM25 channel alike, but never into the payload,
+    so citations and answers still quote the document verbatim.
+    """
+    header = context_header(document) if settings.chunk_context_header_enabled else ""
+    if not header:
+        return [chunk.text for chunk in chunks]
+    return [f"{header}\n\n{chunk.text}" for chunk in chunks]
+
+
 def _embed_and_index(document: Document, chunks: list, *, is_current: bool | None = None) -> None:
     """Embed chunks on both channels and write them to Qdrant.
 
@@ -426,18 +452,13 @@ def _embed_and_index(document: Document, chunks: list, *, is_current: bool | Non
     """
     vectors: list[list[float]] = []
     batch_size = 32
+    texts = texts_for_embedding(document, chunks)
 
     for start in range(0, len(chunks), batch_size):
-        batch = chunks[start : start + batch_size]
-        vectors.extend(
-            embed_documents(
-                [chunk.text for chunk in batch],
-                title=document.title,
-            )
-        )
+        vectors.extend(embed_documents(texts[start : start + batch_size], title=document.title))
 
     try:
-        sparse_vectors = embed_documents_sparse([chunk.text for chunk in chunks])
+        sparse_vectors = embed_documents_sparse(texts)
     except SparseEmbeddingError as exc:
         raise DocumentIngestionError("Could not compute BM25 sparse vectors.") from exc
 

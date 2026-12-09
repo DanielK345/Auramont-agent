@@ -1,4 +1,5 @@
 from datetime import date
+from types import SimpleNamespace
 
 import pytest
 
@@ -2202,3 +2203,31 @@ def test_an_unidentifiable_upload_waits_for_admin_without_indexing(db_session, m
     assert result.file_path == "documents/test/file.pdf"
     assert indexed == []
     assert activations == []
+
+
+def _header_document(title: str, subdivisions: list[str] | None = None) -> SimpleNamespace:
+    return SimpleNamespace(title=title, subdivision_names=subdivisions)
+
+
+def test_context_header_names_the_project_from_the_filename():
+    document = _header_document("The_Beverly_Bang_gia.docx", ["Beverly Solari"])
+
+    assert ingestion_service.context_header(document) == "The Beverly Bang gia | Beverly Solari"
+
+
+def test_context_header_does_not_repeat_a_subdivision_already_in_the_title():
+    document = _header_document("The_Beverly_Gioi_thieu", ["the beverly"])
+
+    assert ingestion_service.context_header(document) == "The Beverly Gioi thieu"
+
+
+def test_chunk_texts_get_the_header_for_embedding_but_keep_their_own_text(monkeypatch):
+    chunks = [SimpleNamespace(text="Căn 2PN giá 4 tỷ")]
+    document = _header_document("The_Palma_Bang_gia.pdf")
+
+    monkeypatch.setattr(ingestion_service.settings, "chunk_context_header_enabled", True)
+    assert ingestion_service.texts_for_embedding(document, chunks) == ["The Palma Bang gia\n\nCăn 2PN giá 4 tỷ"]
+    assert chunks[0].text == "Căn 2PN giá 4 tỷ"
+
+    monkeypatch.setattr(ingestion_service.settings, "chunk_context_header_enabled", False)
+    assert ingestion_service.texts_for_embedding(document, chunks) == ["Căn 2PN giá 4 tỷ"]
