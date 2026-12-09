@@ -1,6 +1,6 @@
 # Auremont AI Agent — User flow Khách hàng & Sale
 
-Cập nhật: 2026-12-08
+Cập nhật: 2026-12-09
 
 ## Mục đích và cách đọc
 
@@ -19,7 +19,43 @@ Mỗi luồng có một sơ đồ tổng quan và một sơ đồ nhỏ cho từ
 | Nhãn **MỚI**, viền nét đứt | Chưa có trong repo, phải làm mới |
 | Nhãn **SỬA LỖI**, viền đậm | Code đã có nhưng đang chạy sai yêu cầu, cần sửa |
 
-Khi một bước đã có một phần, sơ đồ tách thành hai node: phần đã có để viền thường, phần cần thêm mang nhãn MỚI. Danh sách việc cần làm nằm ở mục cuối.
+Khi một bước đã có một phần, sơ đồ tách thành hai node: phần đã có để viền thường, phần cần thêm mang nhãn MỚI. Danh sách việc cần làm nằm trong [TODOS.md](TODOS.md).
+
+## Phạm vi: agent làm gì cho từng đối tượng
+
+**Quyết định:** lõi của Auremont là trợ lý cho Sale. Kênh khách là cửa tiếp nhận, không thay Sale tư vấn trọn gói. Cụ thể, kênh khách làm bốn việc: trả lời thông tin công khai, hỏi rõ nhu cầu, thu lead, và chuyển khách cho Sale đúng lúc.
+
+Bốn lý do:
+
+1. **Đề bài là trợ lý cho Sale.** Các đầu ra cơ bản là đăng nhập Sale/Admin, chat có trích nguồn, tra cứu, upload tài liệu. Ràng buộc "bắt buộc HITL trước khi gửi giá hoặc cam kết cho khách" giả định luôn có một Sale đứng giữa AI và khách. Kênh khách là phần mở rộng.
+2. **Tài liệu sẽ luôn thiếu.** Sale tự bù được bằng kinh nghiệm, còn khách chỉ nhận được câu "chưa có thông tin". Phần nào tài liệu không trả lời được thì phải có người.
+3. **Phải có người chịu trách nhiệm với con số.** Giá, chiết khấu hay cam kết sai đến thẳng tay khách thì không ai ký xác nhận.
+4. **Khách không trả phí.** Doanh thu là B2B: doanh nghiệp trả theo số ghế Sale (bảng `plans`, đăng ký qua `/register-business`). Kênh khách miễn phí mang lead về cho Sale, nên làm tăng giá trị của mỗi ghế. Thu phí khách sẽ chặn đúng thứ doanh nghiệp cần nhất là thông tin liên hệ của khách. Khách trả tiền rồi mà gặp lỗ hổng tài liệu thì trải nghiệm còn tệ hơn.
+
+### Ranh giới giữa AI và Sale trên kênh khách
+
+| AI tự trả lời (tài liệu PUBLIC) | Chuyển cho Sale |
+| --- | --- |
+| Thông tin dự án, vị trí, tiện ích có trong tài liệu | Giá chính xác từng căn, chiết khấu, ưu đãi riêng |
+| Ảnh và mặt bằng | Giữ căn, đặt cọc, hợp đồng |
+| Chính sách bán hàng công khai | Đặt lịch xem nhà |
+| Căn còn trống theo tiêu chí, qua inventory tool | Phương án vay hoặc thanh toán chính thức |
+| Khoảng giá tham khảo kèm ngày tài liệu, khớp với catalogue công khai | Thông tin tài liệu không có, sau khi đã trả lời theo mức C mà khách vẫn hỏi tiếp |
+| Hỏi gợi mở để làm rõ nhu cầu | Khách yêu cầu gặp người hoặc đang bực bội |
+
+Khách vãng lai chạm vào cột phải thì được mời đăng ký. Khách đã đăng ký thì vào hàng đợi Live Inbox.
+
+### Đăng ký mang lại gì cho khách
+
+| | Vãng lai | Đã đăng ký |
+| --- | --- | --- |
+| Số lượt hỏi | 3 lượt mỗi phiên, 3 lượt mỗi ngày | 10 lượt mỗi ngày |
+| Nhớ nhu cầu (ngân sách, loại hình) | Không | Có, nhớ qua các phiên |
+| Lịch sử chat | Không lưu, trừ phiên đang dở khi đăng ký | Lưu |
+| Gặp Sale thật | Không, được mời đăng ký trước | Có, Sale nhận kèm tóm tắt hội thoại |
+| Tài liệu AI được đọc | PUBLIC | PUBLIC, giống hệt khách vãng lai |
+
+Đăng ký không mở thêm thông tin. Giá trị của nó là AI nhớ nhu cầu nên không phải hỏi lại, nhiều lượt hơn, và có đường đến Sale thật cùng bảng giá chính thức. Không khóa thông tin sau tường đăng ký hay tường phí.
 
 ## Luồng khách hàng
 
@@ -29,14 +65,25 @@ Khách luôn nhận được một bước tiếp theo: câu trả lời có ngu
 
 ```mermaid
 flowchart TD
-    A(["Khách vào Landing hoặc trang dự án"]) --> B["Mở chat Aura, phiên ẩn danh"]
+    A(["Khách vào Landing hoặc trang dự án"]) --> A1{"Đã có tài khoản?"}
+    A1 -- "Chưa" --> B["Mở chat Aura, phiên ẩn danh"]
+    A1 -- "Có" --> LG["SỬA LỖI: đăng nhập ở /login, trang dành cho mọi người dùng"]
+    LG --> B2["Chat với AI, có memory và lịch sử"]
     B --> C["Khách gửi câu hỏi"]
+    B2 --> C
     C --> S1["Bước 1: cổng vào"]
     S1 --> S2["Bước 2: hiểu câu hỏi"]
     S2 --> S3["Bước 3: trả lời và kiểm tra"]
     S3 --> S4["Bước 4: cổng giá và chuyển Sale"]
     S4 --> C
+
+    classDef fix stroke-width:4px
+    class LG fix
 ```
+
+Về đăng nhập LG:
+- **Đã chạy đúng:** popup đăng ký và đăng nhập trong chat, bật lên khi khách vãng lai hết lượt ([RegisterGateModal.tsx](../frontend/src/components/RegisterGateModal.tsx)). Đăng nhập xong khách giữ được phiên đang dở.
+- **Đang sai:** trang `/login` ghi "Dùng tài khoản nội bộ Sale hoặc Admin", nên khách quay lại không biết phải đăng nhập ở đâu. Trang này cần chữ chung cho mọi người dùng và thêm link "Chưa có tài khoản? Đăng ký".
 
 ### Bước 1: Cổng vào
 
@@ -88,10 +135,12 @@ flowchart TD
     RR --> L
     M -- "Vẫn thiếu bằng chứng" --> M1(["MỚI: trả phần có, nêu phần thiếu, đưa 2-3 lựa chọn tiếp theo"])
     M1 -.-> GAP["MỚI: ghi lỗ hổng kiến thức cho Admin"]
+    M1 --> M2{"MỚI: khách đã đăng ký, vẫn hỏi tiếp đúng phần thiếu?"}
+    M2 -- "Có" --> HS(["MỚI: đề nghị nối Sale, sang bước 4"])
     M -- "Đạt" --> NEXT(["Sang bước 4"])
 
     classDef new stroke-dasharray: 5 4,stroke-width:2px
-    class V,RR,M1,GAP new
+    class V,RR,M1,GAP,M2,HS new
 ```
 
 ### Bước 4: Cổng giá và chuyển Sale
@@ -100,7 +149,7 @@ flowchart TD
 flowchart TD
     N{"SỬA LỖI: có giá chính xác, chiết khấu hoặc cam kết?"} -- "Không" --> O(["Trả lời + nguồn + ảnh + câu hỏi gợi ý"])
     N -- "Có" --> N1["MỚI: chỉ đưa khoảng giá tham khảo, ghi ngày tài liệu"]
-    N1 --> N2{"Khách cần giá chính xác, giữ căn hoặc đặt lịch?"}
+    N1 --> N2{"MỚI: khách cần giá chính xác, chiết khấu, giữ căn, đặt cọc, đặt lịch hoặc phương án vay?"}
     N2 -- "Không" --> O
     N2 -- "Có, khách ẩn danh" --> E1(["Mời đăng ký hoặc đăng nhập"])
     N2 -- "Có, đã đăng nhập" --> H1["Chuyển WAITING_SALE, vào hàng đợi Live Inbox"]
@@ -109,11 +158,14 @@ flowchart TD
 
     classDef new stroke-dasharray: 5 4,stroke-width:2px
     classDef fix stroke-width:4px
-    class N1 new
+    class N1,N2 new
     class N fix
 ```
 
-Về cổng giá N: code đã có điểm rẽ `if result.requires_hitl` trong [customer_chat.py](../backend/routers/customer_chat.py), nhưng hai nhánh giống hệt nhau nên câu trả lời có giá và cam kết vẫn đi thẳng tới khách. Sửa N là làm cho điểm rẽ này có tác dụng; N1 là hành vi mới cho nhánh "Có".
+Về cổng giá:
+- **N (SỬA LỖI):** code đã có điểm rẽ `if result.requires_hitl` trong [customer_chat.py](../backend/routers/customer_chat.py), nhưng hai nhánh giống hệt nhau, nên câu trả lời có giá và cam kết vẫn đi thẳng tới khách. Docstring của hàm này mô tả đúng hành vi mong muốn (giữ lại câu trả lời, khách đã đăng nhập thì chuyển Sale thật), chỉ là code chưa làm theo.
+- **N1 (MỚI):** hành vi mới cho nhánh "Có": chỉ đưa khoảng giá tham khảo.
+- **N2 (MỚI):** hiện `needs_human_handoff` trong [intent.py](../backend/ai/intent.py) chỉ chuyển Sale khi khách đòi gặp người hoặc đang bực bội. Câu hỏi giá chi tiết, mặt bằng, đặt lịch đang được coi là tự phục vụ. N2 thu hẹp lại theo bảng ranh giới ở mục Phạm vi.
 
 ## Các điểm quyết định trong luồng khách
 
@@ -121,6 +173,7 @@ Mặc định của luồng khách là hỏi gợi mở hoặc trả lời một
 
 | Điểm quyết định | Hành vi mong muốn | Hiện trạng |
 | --- | --- | --- |
+| Khách quay lại đăng nhập | Trang `/login` dùng chung cho mọi người dùng, có link sang đăng ký; popup trong chat giữ nguyên | Popup đã có. **SỬA LỖI:** trang `/login` ghi "tài khoản nội bộ Sale hoặc Admin" |
 | Còn lượt hỏi | Ẩn danh hỏi tối đa 3 lượt, sau đó mời đăng ký; khách đã đăng ký có hạn mức theo ngày | Đã có (`customer_anonymous_turn_limit = 3`) |
 | Muốn gặp người | Đã đăng nhập: chuyển Sale ngay, không hỏi lại. Ẩn danh: mời đăng ký trước | Đã có |
 | Preflight | Từ chối ngắn, luôn kèm một hướng hợp lệ (ví dụ quy trình giao dịch hợp pháp) | Đã có |
@@ -128,8 +181,8 @@ Mặc định của luồng khách là hỏi gợi mở hoặc trả lời một
 | So sánh | Code dựng bảng từ dữ liệu có cấu trúc và tính đơn giá/m², chênh lệch; tiêu chí bên nào thiếu ghi "chưa có dữ liệu" | Chưa có; retrieve 1 lượt, top 5, tối đa 1 dự án |
 | Xung quanh, khoảng cách | Chỉ trả lời từ bảng POI hoặc Maps API, ghi nguồn và thời điểm; không dùng web mở; không hứa thời gian giờ cao điểm | Chưa có; hiện chỉ có `location_highlights` trong catalog |
 | Ảnh, mặt bằng | Khớp đúng dự án, tòa, loại căn, loại ảnh. Không có ảnh đúng thì nói rõ và đề xuất ảnh gần nhất; mỗi ảnh có chú thích | Khớp theo tên file; không khớp thì trả cả thư viện ảnh |
-| Thiếu bằng chứng | Retrieve lại 1 lần với truy vấn mở rộng; vẫn thiếu thì trả phần có nguồn, nêu phần thiếu, đưa 2-3 lựa chọn (hỏi khía cạnh khác, gặp chuyên viên); ghi lỗ hổng cho Admin | Không retrieve lại; câu báo chung "Auremont chưa đủ thông tin…"; chưa ghi lỗ hổng |
-| Giá và cam kết | Khách chỉ thấy khoảng giá tham khảo kèm ngày tài liệu; giá từng căn, chiết khấu, giữ căn thì chuyển Sale | **SỬA LỖI:** hai nhánh của `if result.requires_hitl` trong `customer_chat.py` giống nhau, câu trả lời có giá đi thẳng tới khách |
+| Thiếu bằng chứng | Retrieve lại 1 lần với truy vấn mở rộng; vẫn thiếu thì trả phần có nguồn, nêu phần thiếu, đưa 2-3 lựa chọn (hỏi khía cạnh khác, gặp chuyên viên); ghi lỗ hổng cho Admin. Khách đã đăng ký vẫn hỏi tiếp đúng phần thiếu thì đề nghị nối Sale | Không retrieve lại; câu báo chung "Auremont chưa đủ thông tin…"; chưa ghi lỗ hổng; chưa đề nghị nối Sale |
+| Giá và cam kết | Khách chỉ thấy khoảng giá tham khảo kèm ngày tài liệu. Giá từng căn, chiết khấu, giữ căn, đặt cọc, đặt lịch, phương án vay: khách đã đăng ký thì chuyển Sale, khách vãng lai thì mời đăng ký | **SỬA LỖI:** hai nhánh của `if result.requires_hitl` trong `customer_chat.py` giống nhau, câu trả lời có giá đi thẳng tới khách; `needs_human_handoff` coi câu hỏi giá chi tiết, đặt lịch là tự phục vụ |
 | Kết thúc hỗ trợ trực tiếp | Sale kết thúc hoặc khách bấm quay lại AI; AI đọc tiếp toàn bộ hội thoại | Đã có (`/end`, `/return-to-ai`) |
 
 ## Luồng Sale
@@ -269,25 +322,6 @@ Quy tắc cho mức C: mỗi lượt hỏi đúng 1 câu, không hỏi lại đi
 
 ## Việc cần làm để đạt luồng mục tiêu
 
-Ba việc P0 sửa chỗ code đang đi ngược yêu cầu đề bài và đều nhỏ; nên làm trước mọi nâng cấp khác.
-
-| Ưu tiên | Việc | Luồng | File chính | Khối lượng |
-| --- | --- | --- | --- | --- |
-| P0 | Cổng giá kênh khách: chỉ khoảng giá tham khảo, giá từng căn và cam kết thì chuyển Sale | Khách | [customer_chat.py](../backend/routers/customer_chat.py) | S |
-| P0 | Ảnh khớp chặt: không trả cả thư viện khi không khớp, nói rõ và đề xuất ảnh gần nhất | Cả hai | [answer_images_service.py](../backend/services/chat/answer_images_service.py) | S |
-| P0 | Đổi câu báo thiếu dữ liệu sang mẫu mức C (phần có, phần thiếu, lựa chọn tiếp theo) | Cả hai | [agent_pipeline.py](../backend/services/chat/agent_pipeline.py) | S |
-| P1 | Kiểm tra từng con số và hạn hiệu lực chính sách | Cả hai | [guardrails.py](../backend/ai/guardrails.py), [verifier_service.py](../backend/services/chat/verifier_service.py) | M |
-| P1 | Tách câu hỏi, retrieve song song, bảng so sánh do code tính | Cả hai | [agent_pipeline.py](../backend/services/chat/agent_pipeline.py), [rag_service.py](../backend/services/chat/rag_service.py) | M |
-| P1 | Bộ tính tiền từng đợt và khoản vay, hiện công thức và giả định | Cả hai | service mới trong [backend/services/chat/](../backend/services/chat/) | M |
-| P1 | Hàng đợi lỗ hổng kiến thức từ `missing-evidence` trên admin dashboard | Admin | [verifier_service.py](../backend/services/chat/verifier_service.py), [admin_observability.py](../backend/routers/admin_observability.py) | S-M |
-| P1 | Retrieve lại 1 lần khi verifier báo thiếu bằng chứng | Cả hai | [agent_pipeline.py](../backend/services/chat/agent_pipeline.py) | S |
-| P1 | Từ chối thẻ HITL kèm lý do, ghi audit | Sale | [hitl.py](../backend/routers/hitl.py), [HitlCard.tsx](../frontend/src/routes/sale/HitlCard.tsx) | S |
-| P1 | Đánh dấu nội dung nội bộ và con số trong nháp co-pilot | Sale | [sale_live.py](../backend/routers/sale_live.py) | S |
-| P2 | Bảng metadata ảnh, gắn nhãn tự động có Admin duyệt | Cả hai | model + migration mới, [answer_images_service.py](../backend/services/chat/answer_images_service.py) | M-L |
-| P2 | Bảng POI theo dự án, sau đó tool Maps API | Khách | service + migration mới | M, sau đó L |
-| P2 | Soạn tin gửi khách và gợi ý xử lý phản đối trong phiên chat AI | Sale | [prompts.py](../backend/ai/prompts.py), [intent.py](../backend/ai/intent.py) | M |
-| Xuyên suốt | Golden dataset theo từng nhóm câu hỏi, mỗi câu có `source`, `must_include`, `must_not_claim` | Eval | [golden_dataset.py](../eval/golden_dataset.py) | M |
-
-Khối lượng: S là vài giờ đến một ngày, M là vài ngày, L là một tuần trở lên; đây là ước lượng thô, chưa tính review và test.
+Checklist việc cần làm, gồm ưu tiên, file chính, khối lượng và tiêu chí xong, nằm duy nhất trong [TODOS.md](TODOS.md), để không phải cập nhật hai nơi. Mỗi node MỚI hoặc SỬA LỖI trong các sơ đồ trên đều có một việc tương ứng ở đó.
 
 Tài liệu liên quan: [TODOS.md](TODOS.md) (checklist việc cần làm), [CUSTOMER_QUESTION_COVERAGE.md](CUSTOMER_QUESTION_COVERAGE.md), [INGESTION_AND_CONFLICTS.md](INGESTION_AND_CONFLICTS.md).

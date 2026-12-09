@@ -14,14 +14,23 @@ Mọi việc trong file này, kể cả phần mở rộng, phải qua ba câu h
 2. **Đây đã là cách nhỏ nhất chạy được chưa?** Ưu tiên tận dụng thứ repo đã có (pipeline ingest, verifier, Admin API) và dịch vụ managed sẵn có của AWS. Chỉ thêm công cụ hoặc service mới khi có số liệu cho thấy cách hiện tại không đủ, ví dụ log ghi nhận nhiều trang trích ra rỗng thì mới thêm Playwright.
 3. **Có đo được là xong không?** Mỗi việc có tiêu chí xong kiểm tra được bằng test hoặc eval. Không có tiêu chí thì chưa được bắt đầu.
 
+**Phạm vi kênh khách:** lõi là trợ lý cho Sale. Kênh khách là cửa tiếp nhận: trả lời thông tin công khai, hỏi rõ nhu cầu, thu lead, chuyển Sale. Khách không trả phí. Việc nào biến AI thành người tư vấn trọn gói thay Sale trên kênh khách thì không làm. Lý do và bảng ranh giới AI/Sale nằm ở mục "Phạm vi" trong [USER_FLOWS.md](USER_FLOWS.md).
+
 Hạ tầng AWS ghi ở mục Hạ tầng. Phần mở rộng (data pipeline, model serving) theo thêm bốn ràng buộc riêng, ghi ở mục cuối.
 
 ## P0 — Sửa chỗ đang chạy sai yêu cầu
 
-Các việc nhỏ, làm trước mọi nâng cấp khác: ba lỗi hành vi trả lời và bốn việc về retrieval (hybrid search và rerank đang tắt trên production).
+Các việc nhỏ, làm trước mọi nâng cấp khác: bốn lỗi ở kênh khách và câu trả lời, và bốn việc về retrieval (hybrid search và rerank đang tắt trên production).
 
-- [ ] **Cổng giá kênh khách** (S). Hai nhánh của `if result.requires_hitl` trong [customer_chat.py](../backend/routers/customer_chat.py) giống hệt nhau, nên giá và cam kết đi thẳng tới khách.
-  - Xong khi: khách chỉ thấy khoảng giá tham khảo kèm ngày tài liệu. Hỏi giá từng căn, chiết khấu hoặc giữ căn thì được mời chuyển Sale. Có test cho cả hai nhánh.
+- [ ] **Cổng giá và điều kiện chuyển Sale trên kênh khách** (S-M).
+  - Hai nhánh của `if result.requires_hitl` trong [customer_chat.py](../backend/routers/customer_chat.py) giống hệt nhau, nên giá và cam kết đi thẳng tới khách. Docstring của hàm đã mô tả đúng hành vi mong muốn, chỉ có code là sai.
+  - `needs_human_handoff` trong [intent.py](../backend/ai/intent.py) chỉ chuyển Sale khi khách đòi gặp người hoặc đang bực bội. Câu hỏi giá chi tiết, đặt lịch đang được coi là tự phục vụ.
+  - Xong khi:
+    - Khách chỉ thấy khoảng giá tham khảo kèm ngày tài liệu.
+    - Giá từng căn, chiết khấu, giữ căn, đặt cọc, đặt lịch, phương án vay: khách đã đăng ký thì vào hàng đợi Live Inbox, khách vãng lai thì được mời đăng ký.
+    - Có test cho từng điều kiện và cho cả hai loại khách.
+- [ ] **Trang đăng nhập dùng được cho khách** (S). [Login.tsx](../frontend/src/routes/sale/Login.tsx) ghi "Dùng tài khoản nội bộ Sale hoặc Admin", placeholder là `admin`, nên khách quay lại không biết đăng nhập ở đâu. Popup trong chat ([RegisterGateModal.tsx](../frontend/src/components/RegisterGateModal.tsx)) đã đúng, giữ nguyên.
+  - Xong khi: trang dùng chữ chung cho mọi người dùng, có link "Chưa có tài khoản? Đăng ký" sang `/register`, và khách đăng nhập xong vào được chat có lịch sử.
 - [ ] **Ảnh khớp chặt** (S). Khi không khớp, [answer_images_service.py](../backend/services/chat/answer_images_service.py) trả cả thư viện ảnh.
   - Xong khi: chỉ trả ảnh đúng dự án, tòa, loại căn, loại ảnh. Không có ảnh đúng thì nói rõ và đề xuất ảnh gần nhất. Mỗi ảnh có chú thích.
 - [ ] **Câu báo thiếu dữ liệu theo mẫu mức C** (S). Thay câu cố định "Không đủ thông tin, liên hệ Admin." trong [agent_pipeline.py](../backend/services/chat/agent_pipeline.py).
@@ -54,6 +63,8 @@ Các việc nhỏ, làm trước mọi nâng cấp khác: ba lỗi hành vi tr�
 
 - [ ] **So sánh nhiều căn hoặc nhiều phân khu** (M). Tách câu hỏi, retrieve song song, rồi để code dựng bảng và tính đơn giá/m², chênh lệch. Tiêu chí nào thiếu thì ghi "chưa có dữ liệu". File: [agent_pipeline.py](../backend/services/chat/agent_pipeline.py), [rag_service.py](../backend/services/chat/rag_service.py).
 - [ ] **Bộ tính tiền từng đợt và khoản vay** (M). Service mới trong [backend/services/chat/](../backend/services/chat/). LLM không tự tính; câu trả lời hiện công thức và giả định (lãi suất, kỳ hạn, tỷ lệ vay).
+- [ ] **Chuyển Sale khi thiếu dữ liệu** (S-M). Sau một lần trả lời theo mức C, nếu khách đã đăng ký vẫn hỏi tiếp đúng phần thiếu thì AI đề nghị nối Sale. Khách đồng ý thì vào hàng đợi Live Inbox, kèm ghi chú phần thông tin còn thiếu cho Sale. Làm sau việc "Câu báo thiếu dữ liệu theo mẫu mức C" ở P0. File: [customer_chat.py](../backend/routers/customer_chat.py), [agent_pipeline.py](../backend/services/chat/agent_pipeline.py).
+  - Xong khi: có test cho chuỗi mức C rồi hỏi tiếp rồi đề nghị nối Sale, và khách vãng lai đi cùng chuỗi đó thì được mời đăng ký.
 - [ ] **Hàng đợi lỗ hổng kiến thức** (S-M). Ghi câu hỏi bị `missing-evidence` lên admin dashboard để Admin bổ sung tài liệu. File: [verifier_service.py](../backend/services/chat/verifier_service.py), [admin_observability.py](../backend/routers/admin_observability.py).
 - [ ] **Từ chối thẻ HITL kèm lý do** (S). Thêm endpoint từ chối cạnh `POST /hitl/{id}/confirm` và ghi audit; Admin xem lý do trong dashboard. File: [hitl.py](../backend/routers/hitl.py), [HitlCard.tsx](../frontend/src/routes/sale/HitlCard.tsx).
 - [ ] **Đánh dấu nháp co-pilot** (S). Trong nháp, đánh dấu nội dung chỉ dành cho nội bộ và con số cần xác nhận trước khi Sale gửi khách. File: [sale_live.py](../backend/routers/sale_live.py).
@@ -275,6 +286,7 @@ Dưới đây là những thứ không làm, kèm lý do, để trả lời khi 
 
 | Không làm | Lý do |
 | --- | --- |
+| Thu phí khách hàng, hoặc khóa thông tin sau tường đăng ký | Doanh thu là B2B theo ghế Sale; kênh khách miễn phí để thu lead. Tài liệu luôn có lỗ hổng, nên khách trả phí sẽ thất vọng nhanh hơn. Đăng ký chỉ mang lại memory, nhiều lượt hơn và đường đến Sale thật |
 | Kafka, streaming, CDC (Debezium) | Vài nghìn dòng mỗi ngày, batch theo ngày là đủ; tồn kho cần thời gian thực thì đã có API trực tiếp |
 | Spark, Athena, Redshift | DuckDB đọc thẳng Parquet trên S3 là đủ cho khối lượng này |
 | Feature store | Chưa có model nào cần feature trực tuyến |
