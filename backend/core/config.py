@@ -94,6 +94,12 @@ class Settings(BaseSettings):
     # that names none (docs/EVAL.md, "Kết hợp tiêu đề, lọc theo dự án..."). Turn it on for a
     # collection whose documents are not linked to projects. Changing it requires a reindex.
     chunk_context_header_enabled: bool = False
+
+    # Split a question that names no project but needs two passages ("dự án có X thì Y bao nhiêu")
+    # into dependent search steps (`query_planner`, `rag_service.retrieve_hops`). Costs one LLM
+    # call for questions that look two-part; a failure just searches the question as one step.
+    query_decomposition_enabled: bool = False
+    query_decomposition_timeout_seconds: float = Field(default=3.0, gt=0, le=30)
     sparse_model_name: str = "Qdrant/bm25"
 
     rerank_enabled: bool = False

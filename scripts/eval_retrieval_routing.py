@@ -24,13 +24,15 @@ Strategies:
   split       as scoped+multi, but retrieve each named project separately and interleave,
               so a comparison cannot be dominated by one side
   + Cohere    rerank, either on every question or only when no project is named
-  decompose   an LLM splits a question with no project name into steps (parallel) or into
-              dependent hops, where hop 2 is filtered to the project hop 1 found
+  decompose   the production planner (`query_planner`, an LLM) splits a question with no project name
+              into steps (parallel) or dependent hops (`retrieve_hops`: hop 2 is filtered to the
+              project hop 1 found)
 
-Usage (embeddings, Qdrant and GEMINI_API_KEY reachable; see docs/EVAL.md):
+Usage (embeddings and Qdrant reachable; --decompose also needs an LLM key, for example
+OPENAI_API_KEY; see docs/EVAL.md):
     python scripts/eval_retrieval_routing.py --build          # (re)build both indexes
     python scripts/eval_retrieval_routing.py                  # strategies without Cohere or LLM
-    python scripts/eval_retrieval_routing.py --decompose      # + query decomposition (Gemini)
+    python scripts/eval_retrieval_routing.py --decompose --out-name retrieval_decomposition
     python scripts/eval_retrieval_routing.py --cohere-scoped  # + Cohere on filtered questions
 """
 
@@ -46,14 +48,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from pydantic import BaseModel  # noqa: E402
-
-from backend.core import embeddings, gemini_client  # noqa: E402
+from backend.core import embeddings  # noqa: E402
 from backend.core.config import settings  # noqa: E402
 from backend.core.enums import DocumentVisibility  # noqa: E402
 from backend.core.qdrant_client import get_qdrant_client  # noqa: E402
 from backend.core.sparse_embedding import embed_documents_sparse  # noqa: E402
-from backend.services.chat import rag_service  # noqa: E402
+from backend.services.chat import query_planner, rag_service  # noqa: E402
+from backend.services.chat.query_planner import PlanStep  # noqa: E402
 from backend.services.documents.chunking_service import chunk_sections  # noqa: E402
 from backend.services.documents.ingestion_service import texts_for_embedding  # noqa: E402
 from backend.services.documents.parser_service import parse_document  # noqa: E402
@@ -209,60 +210,22 @@ def strategy_hits(name: str, case: RetrievalCase, query: str) -> list[dict]:
 # --------------------------------------------------------------------------- decomposition
 
 
-class Step(BaseModel):
-    query: str
-    depends_on_previous: bool = False
+def decomposed_hits(case: RetrievalCase, query: str, steps: list[PlanStep], *, dependent: bool) -> list[dict]:
+    """Production `retrieve_hops` over the plain index for a planned question.
 
-
-class Plan(BaseModel):
-    steps: list[Step]
-
-
-PLAN_SYSTEM = (
-    "Bạn tách câu hỏi của khách về dự án bất động sản thành các bước tra cứu tài liệu. "
-    "Nếu câu hỏi chỉ cần một lần tra cứu, trả về đúng 1 bước và giữ nguyên câu hỏi. "
-    "Chỉ tách khi cần thông tin ở hai nơi khác nhau, nhất là khi bước sau chỉ tra được sau khi biết "
-    "dự án nào được nói ở bước trước (ví dụ: 'dự án có tháp đồng hồ thì ân hạn nợ gốc đến khi nào'). "
-    "Bước phụ thuộc: đặt depends_on_previous=true và viết câu hỏi của bước đó KHÔNG nêu tên dự án, "
-    "vì hệ thống sẽ gắn dự án tìm được ở bước trước. Mỗi bước là một câu tra cứu ngắn, tự đủ nghĩa. "
-    "Tối đa 3 bước. Không bịa tên dự án."
-)
-
-
-def make_plan(query: str, cache: dict[str, dict]) -> tuple[list[Step], float | None]:
-    """The LLM's plan for `query` and the seconds it took (None when served from the cache)."""
-    if query in cache:
-        return [Step(**step) for step in cache[query]["steps"]], None
-    started = time.perf_counter()
-    try:
-        plan = gemini_client.generate_json(query, Plan, PLAN_SYSTEM, temperature=0.0, low_latency=True)
-    except Exception as exc:  # quota, network: a missing plan means "one step", as in production
-        print(f"  plan failed for {query!r}: {exc}", file=sys.stderr)
-        plan = None
-    seconds = time.perf_counter() - started
-    steps = (plan.steps if plan and plan.steps else [Step(query=query)])[:3]
-    cache[query] = {"steps": [step.model_dump() for step in steps], "seconds": seconds}
-    return steps, seconds
-
-
-def decomposed_hits(case: RetrievalCase, query: str, steps: list[Step], mode: str) -> list[dict]:
-    """`parallel`: every step retrieved on its own; `hops`: dependent steps filtered to hop 1's project."""
-    base_scope = resolve_scope(case)
-    if len(steps) < 2 or base_scope:
-        # One step, or the question already names its project: nothing to chain.
+    `dependent=False` ignores the plan's dependency flags, so every step is searched on its own
+    (the "parallel" variant). A question that is not planned, or already names its project, is
+    searched as `split` does.
+    """
+    if len(steps) < 2 or resolve_scope(case):
         return strategy_hits("split · plain", case, query)
-
-    results: list[list[dict]] = []
-    found_project: str | None = None
-    for index, step in enumerate(steps):
-        scope = named_projects(step.query)
-        if mode == "hops" and step.depends_on_previous and found_project:
-            scope = [found_project]
-        hits = fetch(PLAIN, step.query, scope or None)
-        results.append(hits)
-        if index == 0 and hits:
-            found_project = project_of(hits[0]["title"])
-    return interleave(results)
+    settings.qdrant_collection = PLAIN
+    embeddings.clear_query_embedding_cache()
+    return rag_service.retrieve_hops(
+        [(step.query, step.depends_on_previous and dependent) for step in steps],
+        DocumentVisibility.INTERNAL,
+        TOP_K,
+    )
 
 
 # --------------------------------------------------------------------------- scoring
@@ -370,10 +333,16 @@ def render(results: list[dict], meta: dict) -> str:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--build", action="store_true", help="(re)build both indexes first")
-    parser.add_argument("--decompose", action="store_true", help="also run LLM query decomposition (needs Gemini)")
+    parser.add_argument("--decompose", action="store_true", help="also run LLM query decomposition (needs an LLM key)")
     parser.add_argument("--cohere-scoped", action="store_true", help="also rerank filtered questions with Cohere")
     parser.add_argument("--cohere-interval", type=float, default=6.5)
     parser.add_argument("--out", type=Path, default=Path("eval/results"))
+    parser.add_argument(
+        "--out-name",
+        default="retrieval_routing",
+        help="report file name without extension; use another name so a partial run (for example "
+        "--decompose alone) does not overwrite the full report",
+    )
     args = parser.parse_args()
 
     settings.hybrid_search_enabled = True
@@ -447,64 +416,64 @@ def main() -> int:
         notes.append(f"Cohere on filtered questions: {fallbacks} calls fell back to the heuristic.")
 
     if args.decompose:
-        CACHE.mkdir(parents=True, exist_ok=True)
-        cache_file = CACHE / "decompose.json"
-        cache = json.loads(cache_file.read_text(encoding="utf-8")) if cache_file.exists() else {}
+        # Plan EVERY question with the production planner (gate bypassed) to see what the LLM does
+        # with questions that are not multi-step, then apply the production gate separately.
+        query_planner.clear_cache()
         seconds: list[float] = []
-        plans: dict[str, list[Step]] = {}
+        forced: dict[str, list[PlanStep]] = {}
         for case in RETRIEVAL_CASES:
-            if scopes[case.case_id]:
-                continue  # a named project needs no chain: it is filtered directly
-            steps, took = make_plan(queries[case.case_id], cache)
-            plans[case.case_id] = steps
-            if took is not None:
-                seconds.append(took)
-        cache_file.write_text(json.dumps(cache, ensure_ascii=False), encoding="utf-8")
-        sources = sorted({entry["source"] for entry in cache.values() if entry.get("source")})
-        if sources:
-            notes.append(
-                "**Plans were not produced by an LLM in this run**: they were loaded from the cache, source "
-                + "; ".join(sources)
-                + ". The scores are therefore an upper bound for a decomposer that splits exactly these "
-                "questions, and say nothing about LLM latency or about wrongly split questions."
-            )
-        for mode in ("parallel", "hops"):
+            started = time.perf_counter()
+            forced[case.case_id] = query_planner.plan_query(queries[case.case_id], force=True)
+            seconds.append(time.perf_counter() - started)
+        gated = {
+            case.case_id: (forced[case.case_id] if query_planner.needs_planning(queries[case.case_id]) else None)
+            for case in RETRIEVAL_CASES
+        }
+        variants = (
+            ("parallel sub-queries", forced, False),
+            ("dependent hops, LLM plans every unnamed question", forced, True),
+            ("dependent hops, production gate (`needs_planning`)", gated, True),
+        )
+        for label, plans, dependent in variants:
             hits = {}
             for case in RETRIEVAL_CASES:
                 plan = plans.get(case.case_id)
                 if plan is None:
                     hits[case.case_id] = strategy_hits("split · plain", case, queries[case.case_id])
                 else:
-                    hits[case.case_id] = decomposed_hits(case, queries[case.case_id], plan, mode)
-            label = (
-                "parallel sub-queries" if mode == "parallel" else "dependent hops (hop 2 filtered to hop 1's project)"
-            )
+                    hits[case.case_id] = decomposed_hits(case, queries[case.case_id], plan, dependent=dependent)
             results.append(score(f"split · plain + decomposition, {label}", hits))
-        split_counts: dict[str, list[int]] = {}
-        for case_id, steps in plans.items():
-            kind = next(c.kind for c in RETRIEVAL_CASES if c.case_id == case_id)
-            split_counts.setdefault(kind, []).append(len(steps))
-        summary = "; ".join(
-            f"{kind}: {sum(1 for n in counts if n > 1)}/{len(counts)} split"
-            for kind, counts in sorted(split_counts.items())
-        )
+
+        counts: dict[str, list[int]] = {}
+        for case in RETRIEVAL_CASES:
+            counts.setdefault(case.kind, []).append(len(forced[case.case_id]))
         notes.append(
-            f"Decomposition ran on the {len(plans)} questions that name no project. Split per kind: {summary}."
-        )
-        if seconds:
-            ordered = sorted(seconds)
-            notes.append(
-                f"LLM planning time per question: p50 {statistics.median(seconds):.2f}s, "
-                f"p95 {ordered[min(len(ordered) - 1, round(0.95 * (len(ordered) - 1)))]:.2f}s "
-                f"({settings.gemini_model_fast}, {len(seconds)} calls)."
+            "LLM plans (gate bypassed), questions split into 2+ steps per kind: "
+            + "; ".join(
+                f"{kind} {sum(1 for n in sizes if n > 1)}/{len(sizes)}" for kind, sizes in sorted(counts.items())
             )
+            + "."
+        )
+        gate_pass: dict[str, list[bool]] = {}
+        for case in RETRIEVAL_CASES:
+            gate_pass.setdefault(case.kind, []).append(query_planner.needs_planning(queries[case.case_id]))
         notes.append(
-            "Plans: "
+            "Production gate `needs_planning` lets through: "
+            + "; ".join(f"{kind} {sum(flags)}/{len(flags)}" for kind, flags in sorted(gate_pass.items()))
+            + "."
+        )
+        ordered = sorted(seconds)
+        notes.append(
+            f"LLM planning time per question: p50 {statistics.median(seconds):.2f}s, "
+            f"p95 {ordered[min(len(ordered) - 1, round(0.95 * (len(ordered) - 1)))]:.2f}s "
+            f"({len(seconds)} calls)."
+        )
+        notes.append(
+            "Plans that split: "
             + " | ".join(
-                f"{case_id} -> "
-                + " ; ".join(step.query + (" [dep]" if step.depends_on_previous else "") for step in steps)
-                for case_id, steps in plans.items()
-                if len(steps) > 1
+                f"{case_id} -> " + " ; ".join(st.query + (" [dep]" if st.depends_on_previous else "") for st in plan)
+                for case_id, plan in forced.items()
+                if len(plan) > 1
             )
         )
 
@@ -518,8 +487,8 @@ def main() -> int:
     }
     markdown = render(results, meta)
     args.out.mkdir(parents=True, exist_ok=True)
-    (args.out / "retrieval_routing.md").write_text(markdown, encoding="utf-8")
-    (args.out / "retrieval_routing.json").write_text(
+    (args.out / f"{args.out_name}.md").write_text(markdown, encoding="utf-8")
+    (args.out / f"{args.out_name}.json").write_text(
         json.dumps({"meta": meta, "results": results}, ensure_ascii=False, indent=2), encoding="utf-8"
     )
     print(markdown)

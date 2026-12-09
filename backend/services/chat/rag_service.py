@@ -309,6 +309,39 @@ def _interleave(pools: list[list[dict]], top_k: int) -> list[dict]:
     return merged[:top_k]
 
 
+def retrieve_hops(
+    steps: list[tuple[str, bool]],
+    visibility: DocumentVisibility,
+    top_k: int = 5,
+    *,
+    excluded_project_ids: Iterable[str] | None = None,
+) -> list[dict]:
+    """Search dependent steps in order, narrowing a later step to the project the first one found.
+
+    `steps` is [(query, depends_on_previous), ...]. Step 1 is searched unfiltered. A step marked
+    dependent is filtered to the project of step 1's best hit, because its own wording names no
+    project ("vay 70% ân hạn đến khi nào" matches every project's loan terms). Independent steps,
+    or a first hit whose document is not linked to a project, are searched unfiltered. Results are
+    interleaved so each step keeps its best hits.
+    """
+    pools: list[list[dict]] = []
+    found_project: str | None = None
+    for index, (step_query, depends) in enumerate(steps):
+        scope = [found_project] if depends and found_project else None
+        hits = retrieve(
+            step_query,
+            visibility,
+            None,
+            top_k,
+            project_ids=scope,
+            excluded_project_ids=excluded_project_ids,
+        )
+        pools.append(hits)
+        if index == 0 and hits:
+            found_project = hits[0].get("project_id")
+    return _interleave(pools, top_k)
+
+
 def retrieve_per_project(
     query: str,
     visibility: DocumentVisibility,

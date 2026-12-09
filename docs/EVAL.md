@@ -320,22 +320,32 @@ Cấu hình tốt nhất đo được: **lọc theo mọi dự án được nêu
 
 ### Câu hỏi 2: tách câu hỏi nhiều bước (query decomposition)
 
-Chỉ áp dụng cho câu không nêu dự án (câu nêu dự án đã được lọc thẳng). Hai cách:
+Cài đặt trong production: [query_planner.py](../backend/services/chat/query_planner.py) (một lần gọi LLM qua `llm_router`, ở đây là OpenAI `gpt-4o-mini`) và `rag_service.retrieve_hops`. Chỉ áp dụng cho câu **không nêu dự án** (câu nêu dự án đã được lọc thẳng). Hai cách:
 
 - **Song song**: mỗi bước truy vấn độc lập rồi xen kẽ kết quả.
-- **Chuỗi phụ thuộc (multi-hop)**: bước 1 tìm dự án (ví dụ "dự án nào có tháp đồng hồ"), lấy dự án của đoạn đứng đầu, rồi bước 2 chỉ tìm trong dự án đó.
+- **Chuỗi phụ thuộc (multi-hop)**: bước 1 tìm dự án (ví dụ "dự án nào có tháp đồng hồ"), lấy `project_id` của đoạn đứng đầu, rồi bước 2 chỉ tìm trong dự án đó.
+
+Kế hoạch do LLM thật sinh ra, không viết tay. Báo cáo gốc: [retrieval_decomposition.md](../eval/results/retrieval_decomposition.md).
 
 | Cách (6 câu `two_step`) | complete@5 | MRR |
 | --- | --- | --- |
 | một truy vấn, không tách | 0,33 | 0,58 |
-| tách song song | 0,50 | 1,00 |
-| **chuỗi phụ thuộc** | **1,00** | **1,00** |
+| tách song song | 0,50 | 0,89 |
+| **chuỗi phụ thuộc** | **1,00** | 0,89 |
 
-Tách song song chỉ giúp một nửa: bước 2 ("vay 70% ân hạn đến khi nào") không có tên dự án nên lại lấy đoạn của dự án khác. Chuỗi phụ thuộc giải quyết được cả 6 câu vì tên dự án được truyền sang bước sau bằng bộ lọc.
+Toàn bộ 75 câu (lọc nhiều dự án, không tiêu đề, không Cohere): chuỗi phụ thuộc có cổng `needs_planning` đạt recall 0,96, complete 0,96, MRR 0,77, so với 0,93 / 0,91 / 0,76 khi không tách. Mức tăng complete (+0,05) đến hoàn toàn từ `two_step`; các loại khác không đổi về recall và complete (MRR các loại nhỏ dao động theo nhiễu như đã nói ở trên).
 
-**Lưu ý quan trọng về độ tin cậy.** Khóa Gemini trong `.env` bị từ chối (`API_KEY_INVALID`), nên kế hoạch tách câu **không do LLM sinh ra**. Mình viết tay kế hoạch cho 25 câu không nêu dự án, theo đúng prompt của bộ tách (`PLAN_SYSTEM`) và chỉ dựa vào chữ của câu hỏi: 6 câu `two_step` được tách, 19 câu còn lại giữ một bước. Vì vậy con số trên là **cận trên** cho một bộ tách lý tưởng. Chưa đo được: độ trễ của LLM (thêm một lần gọi cho mỗi câu không nêu dự án), việc LLM tách nhầm câu khoảng giá hoặc câu mô tả, và việc bước 1 chọn sai dự án (ở đây cả 6 câu đều đúng). Cần khóa hợp lệ rồi chạy lại `python scripts/eval_retrieval_routing.py --decompose` sau khi xóa `eval/results/.cache/decompose.json`.
+Tách song song chỉ giúp một nửa: bước 2 ("vay 70% ân hạn đến khi nào") không có tên dự án nên lại lấy đoạn của dự án khác. Chuỗi phụ thuộc truyền tên dự án sang bước sau bằng bộ lọc nên giải quyết được cả 6 câu.
 
-Bộ tách chỉ nên kích hoạt khi câu không nêu dự án, và nên có điều kiện chặn thêm (câu hỏi có hai vế "và", "thì", hoặc hỏi hai thông tin khác loại) để không tốn một lần gọi LLM cho câu đơn giản.
+**LLM có tách nhầm không?** Trong số câu không nêu dự án, LLM chỉ tách đúng 6 câu `two_step` (6/6) và giữ nguyên `no_project` (0/8 bị tách), `price_range` (0/7), `typo` (0/7), `paraphrase` (0/6) và câu không có đáp án (0/7). Đây là những câu mà production sẽ thật sự gọi bộ tách. Các câu có nêu dự án (như 8/8 câu `compare`) cũng bị tách khi ép gọi, nhưng production không gọi bộ tách cho chúng.
+
+**Chi phí.**
+
+- Mỗi lần lập kế hoạch tốn p50 1,16 s, p95 1,90 s (82 lần gọi). Bước 2 phải đợi bước 1 nên không chạy song song được, và mỗi bước đều qua Cohere. Một câu được tách vì thế tốn thêm khoảng 2 đến 3 s, vượt phần ngân sách 2,5 s dành cho retrieval trong 5 s của chat.
+- Cổng `needs_planning` (câu đủ dài và có từ nối "thì", "và", "rồi", dấu phẩy...) chỉ cho qua 5/6 câu `two_step` nhưng cũng cho qua 2/7 câu `price_range` và 2/7 câu không có đáp án, tức khoảng 4 trong 9 lần gọi LLM là thừa. Câu `ts-masterise-2br-price` ("Dự án của Masterise Homes có căn 2PN giá bao nhiêu?") không có từ nối nên bị cổng chặn, nhưng vẫn đủ nhờ tìm thường.
+- Chỉ 6 câu `two_step` trên 82: không biết tỷ lệ câu hai bước trong lưu lượng thật, nên chưa biết lợi có bù được chi phí không.
+
+Vì thế `QUERY_DECOMPOSITION_ENABLED` **mặc định tắt**. Bật bằng biến môi trường hoặc trong trang admin (nhóm "Tách câu hỏi nhiều bước"; timeout mặc định 3 s). Khi LLM lỗi, hết quota hoặc trả kế hoạch không dùng được, câu hỏi được tìm như bình thường.
 
 ### Đã áp dụng vào production
 
@@ -344,9 +354,11 @@ Bộ tách chỉ nên kích hoạt khi câu không nêu dự án, và nên có �
    - Collection đã có dữ liệu cần `scripts/reindex_documents.py` để bỏ tiêu đề khỏi vector. Hiện DB chưa có tài liệu nào nên chưa có gì để nạp lại.
    - `scripts/eval_retrieval.py` vẫn mặc định bật tiêu đề (cờ `--no-header` để tắt) để các bảng ở trên so sánh được với nhau, khác với mặc định production.
 
+3. **Tách câu hỏi nhiều bước**: đã cài (`query_planner`, `retrieve_hops`) nhưng tắt mặc định, xem phần Câu hỏi 2 ở trên.
+
 ### Còn lại
 
-- Tách câu theo chuỗi (multi-hop) cho câu không nêu dự án có hai vế. Cần khóa LLM hợp lệ để đo thật, vì kết quả hiện tại dùng kế hoạch viết tay.
+- Quyết định có bật tách câu hỏi hay không, sau khi biết tỷ lệ câu hai bước trong lưu lượng thật và đo độ trễ thật. Nếu bật, nên giảm chi phí: bỏ Cohere ở bước đầu, hoặc thắt chặt cổng để câu khoảng giá không bị gọi LLM.
 - Đo lại cấu hình mới (lọc + Cohere, không tiêu đề) trên tài liệu thật, và với timeout Cohere 1,5 s của production.
 
 ## Hạn chế

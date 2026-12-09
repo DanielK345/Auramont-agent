@@ -68,6 +68,7 @@ from backend.services.chat import (
     catalog_context_service,
     catalog_offer_service,
     memory_service,
+    query_planner,
     reflection_memory,
     search_criteria,
     verifier_service,
@@ -82,7 +83,13 @@ from backend.services.chat.inventory_service import (
     has_exact_project_mapping,
     lookup_inventory,
 )
-from backend.services.chat.rag_service import SPLIT_MAX_PROJECTS, RetrievalError, retrieve, retrieve_per_project
+from backend.services.chat.rag_service import (
+    SPLIT_MAX_PROJECTS,
+    RetrievalError,
+    retrieve,
+    retrieve_hops,
+    retrieve_per_project,
+)
 from backend.utils.text import strip_diacritics, strip_markdown
 
 logger = logging.getLogger(__name__)
@@ -455,6 +462,19 @@ def _retrieve_documents(
         )
         if hits:
             return hits
+
+    if project_id is None and not resolved and get_settings().query_decomposition_enabled:
+        steps = query_planner.plan_query(retrieval_query)
+        if len(steps) >= 2:
+            hits = retrieve_hops(
+                [(step.query, step.depends_on_previous) for step in steps],
+                clearance,
+                RETRIEVAL_TOP_K,
+                excluded_project_ids=excluded,
+            )
+            tracing.step("retrieve.decomposed", steps=len(steps), hits=len(hits))
+            if hits:
+                return hits
 
     return retrieve(
         retrieval_query,

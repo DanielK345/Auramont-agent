@@ -234,6 +234,17 @@ GROUPS: tuple[GroupSpec, ...] = (
         ),
     ),
     GroupSpec(
+        "query_decomposition",
+        "Tách câu hỏi nhiều bước",
+        "Với câu hỏi không nêu dự án nhưng cần hai đoạn tài liệu (ví dụ 'dự án có tháp đồng hồ thì vay ân hạn "
+        "đến khi nào'), một lần gọi LLM tách câu thành các bước: bước đầu tìm dự án, bước sau chỉ tìm trong dự án "
+        "đó. Thêm một lần gọi LLM cho câu có vẻ hai vế; lỗi thì tìm như bình thường.",
+        (
+            FieldSpec("query_decomposition_enabled", "Bật tách câu hỏi", "bool"),
+            FieldSpec("query_decomposition_timeout_seconds", "Timeout (giây)", "float", min=0.5, max=30),
+        ),
+    ),
+    GroupSpec(
         "rerank",
         "Rerank",
         "Sắp xếp lại kết quả tìm được. Cohere cần khóa API, local dùng máy chủ bge-reranker-v2-m3 "
