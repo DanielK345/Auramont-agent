@@ -474,9 +474,19 @@ SYSTEM_INSTRUCTION = (
     f"{SYSTEM_INSTRUCTION}{_UNTRUSTED_RETRIEVAL_RULES}{_UNTRUSTED_USER_RULES}"
     f"{_DOMAIN_SAFETY_RULES}{_INVENTORY_PRESENTATION_RULES}"
 )
+_CUSTOMER_PRICE_RULES = (
+    "\n\nGIÁ VÀ CAM KẾT TRÊN KÊNH KHÁCH (bắt buộc):\n"
+    "- Khi nói về giá, CHỈ đưa khoảng giá tham khảo (từ ... đến ...) của loại căn hoặc phân khu, "
+    "kèm ngày của tài liệu nguồn theo đúng ngày ghi ở đầu khối tài liệu ('tài liệu ngày ...'), ví dụ "
+    "'tham khảo theo tài liệu ngày 01/12/2026'. Không có ngày thì nói rõ giá cần được chuyên viên "
+    "xác nhận lại.\n"
+    "- KHÔNG nêu giá chính xác của một căn cụ thể, chiết khấu, ưu đãi riêng, giữ căn, đặt cọc, lịch "
+    "hẹn, phương án vay hay bất kỳ cam kết nào. Khách cần những điều đó thì nói chuyên viên tư vấn "
+    "sẽ hỗ trợ, và mời khách để lại thông tin hoặc đăng ký."
+)
 SYSTEM_INSTRUCTION_PUBLIC = (
     f"{SYSTEM_INSTRUCTION_PUBLIC}{_UNTRUSTED_RETRIEVAL_RULES}{_UNTRUSTED_USER_RULES}"
-    f"{_DOMAIN_SAFETY_RULES}{_INVENTORY_PRESENTATION_RULES}"
+    f"{_DOMAIN_SAFETY_RULES}{_INVENTORY_PRESENTATION_RULES}{_CUSTOMER_PRICE_RULES}"
 )
 
 
@@ -1062,6 +1072,8 @@ def _format_doc(index: int, doc: dict) -> str:
     title = doc.get("title") or "Tài liệu"
     page = doc.get("page")
     header = f"[{index}] {title}" + (f" (trang {page})" if page else "")
+    if doc.get("document_date"):
+        header += f" - tài liệu ngày {doc['document_date']}"
     content = html.escape(str(doc.get("content") or ""), quote=False)
     return f"<retrieved_document>\n{header}\n{content}\n</retrieved_document>"
 

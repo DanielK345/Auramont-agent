@@ -521,6 +521,55 @@ def is_transaction_ready_lead(query: str) -> bool:
     return any(pattern.search(normalized) for pattern in _TRANSACTION_READY_PATTERNS)
 
 
+# Topics a customer must not get a direct AI answer for: exact figures and commitments need a
+# Sale who can stand behind them (docs/USER_FLOWS.md, "Ranh giới giữa AI và Sale"). Matched on
+# diacritic-stripped text, narrowly enough that a general question such as "giá căn 2PN khoảng
+# bao nhiêu?" still gets a reference price range from the documents.
+_SALE_ONLY_TOPICS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "unit_price",
+        re.compile(
+            r"\b(?:bang gia chi tiet|gia chinh xac|gia chot|gia chinh thuc|gia tung can|gia ban chinh thuc)\b"
+            r"|\bgia\b.{0,24}\b(?:can|lo|nen)\s+so\s+\d+"
+            r"|\bgia\b.{0,24}\b(?:can|lo|nen)\s+\d{1,3}[a-z]?[.-]?\d{2,}\b"
+            r"|\bgia\b.{0,24}\b[a-z]+\d[a-z0-9]*(?:[.-][a-z0-9]+)+\b",
+            re.IGNORECASE,
+        ),
+    ),
+    ("discount", re.compile(r"\b(?:chiet khau|giam gia|uu dai rieng|thuong luong gia|bot gia)\b", re.IGNORECASE)),
+    ("hold", re.compile(r"\b(?:giu can|giu cho|booking|dat cho)\b", re.IGNORECASE)),
+    ("deposit", re.compile(r"\b(?:dat coc|tien coc|coc can|coc giu)\b", re.IGNORECASE)),
+    (
+        "booking",
+        re.compile(
+            r"\b(?:dat|hen|sap xep|book)\s+(?:lich|hen)\b|\blich hen\b|\bhen\s+(?:gap|xem)\b"
+            r"|\bxem\s+(?:nha mau|can mau)\b.{0,20}\b(?:khi nao|luc nao|ngay)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "loan",
+        re.compile(
+            r"\b(?:vay|cho vay)\b|\bkhoan vay\b|\btra gop\b|\bphuong an (?:vay|thanh toan)\b|\blai suat vay\b",
+            re.IGNORECASE,
+        ),
+    ),
+)
+
+
+def sale_only_topic(query: str) -> str | None:
+    """Name of the first Sale-only topic the question asks about, or `None` for self-service.
+
+    One of `unit_price`, `discount`, `hold`, `deposit`, `booking`, `loan`. Deterministic on
+    purpose: the decision sits before the LLM, costs nothing and cannot be talked out of.
+    """
+    normalized = strip_diacritics(query)
+    for topic, pattern in _SALE_ONLY_TOPICS:
+        if pattern.search(normalized):
+            return topic
+    return None
+
+
 _FRUSTRATION_KEYWORDS = (
     "bực",
     "khó chịu",

@@ -233,3 +233,55 @@ def detect_commitment_risk(answer: str) -> bool:
         return True
 
     return any(strip_diacritics(keyword) in normalized for keyword in _COMMITMENT_KEYWORDS)
+
+
+# Customer channel: what must not reach a customer directly (docs/USER_FLOWS.md, step 4).
+#
+# `detect_commitment_risk` above is deliberately broad - any amount of money trips it - because
+# it guards the Sale's HITL card. On the customer channel that would also withhold the
+# reference price range a customer is *meant* to see, so this narrower check looks only for
+# what the boundary table assigns to a Sale: commitments, discounts, holds, deposits, loans,
+# and the price of one specific unit.
+
+_CUSTOMER_GATED_KEYWORDS = (
+    "cam kết",
+    "đảm bảo",
+    "bảo đảm",
+    "ký kết",
+    "đặt cọc",
+    "giữ chỗ",
+    "giữ căn",
+    "booking",
+    "chiết khấu",
+    "lãi suất",
+    "trả góp",
+    "hỗ trợ tài chính",
+    "cho vay",
+    "khoản vay",
+    "phương án vay",
+)
+
+_UNIT_CODE_IN_ANSWER = re.compile(r"\b[a-z]+\d[a-z0-9]*(?:[.-][a-z0-9]+)+\b", re.IGNORECASE)
+_PRICE_NEAR_UNIT = 90  # characters between a unit code and an amount that read as "this unit costs"
+
+
+def detect_customer_gated_answer(answer: str) -> bool:
+    """`True` when a customer-facing answer states something only a Sale may confirm.
+
+    A reference range ("từ 3,2 đến 4,1 tỷ") is fine; a commitment keyword, or an amount
+    placed next to a specific unit code, is not.
+    """
+    if not answer or not answer.strip():
+        return False
+
+    normalized = strip_diacritics(answer)
+    if any(strip_diacritics(keyword) in normalized for keyword in _CUSTOMER_GATED_KEYWORDS):
+        return True
+    if re.search(r"\bvay\b", normalized):
+        return True
+
+    for code in _UNIT_CODE_IN_ANSWER.finditer(normalized):
+        window = normalized[max(0, code.start() - _PRICE_NEAR_UNIT) : code.end() + _PRICE_NEAR_UNIT]
+        if _MONEY_WITH_UNIT.search(window):
+            return True
+    return False

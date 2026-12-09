@@ -6,7 +6,8 @@ from fastapi import APIRouter, Depends, Header, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from backend.ai.intent import needs_human_handoff, wants_human_agent
+from backend.ai.guardrails import detect_customer_gated_answer
+from backend.ai.intent import needs_human_handoff, sale_only_topic, wants_human_agent
 from backend.core.audit import log_event, redact_and_truncate
 from backend.core.config import settings
 from backend.core.deps import get_optional_current_user, require_role
@@ -85,6 +86,17 @@ _HANDOFF_DIRECT_REQUEST_MESSAGE = (
     "Dạ vâng, em xin phép kết nối anh/chị với chuyên viên tư vấn ngay bây giờ ạ. Chuyên viên "
     "sẽ đọc lại toàn bộ nội dung mình vừa trao đổi nên anh/chị không cần nhắc lại từ đầu."
 )
+_SALE_ONLY_HANDOFF_MESSAGE = (
+    "Dạ, phần này (giá chính xác từng căn, chiết khấu, giữ căn, đặt cọc, đặt lịch hoặc phương án vay) "
+    "cần chuyên viên tư vấn xác nhận để đảm bảo đúng thông tin cho anh/chị. Em xin phép kết nối anh/chị "
+    "với chuyên viên ngay bây giờ ạ. Chuyên viên sẽ đọc lại toàn bộ nội dung mình vừa trao đổi nên "
+    "anh/chị không cần nhắc lại từ đầu."
+)
+_SALE_ONLY_REGISTER_MESSAGE = (
+    "Phần này (giá chính xác từng căn, chiết khấu, giữ căn, đặt cọc, đặt lịch hoặc phương án vay) cần "
+    "chuyên viên tư vấn xác nhận. Bạn vui lòng đăng ký/đăng nhập tài khoản để mình kết nối chuyên viên "
+    "hỗ trợ ngay nhé!"
+)
 _RETURN_TO_AI_MESSAGE = (
     "Bạn đã quay lại chat với Auremont AI. Bạn có thể tiếp tục hỏi mình bất cứ điều gì về dự án nhé!"
 )
@@ -115,6 +127,16 @@ def _resolve_customer_asker(
     if session.visitor_token is None or session.visitor_token != visitor_token:
         raise not_found
     return session
+
+
+def _enter_sale_queue(db: Session, session: ChatSession) -> SessionStatus:
+    """Put a logged-in customer's conversation in the Live Inbox and return the new status."""
+    if session.customer_id is None:
+        raise RuntimeError("An authenticated customer session has no customer id.")
+    live = get_or_create_live_session(db, session.customer_id, project_id=session.project_id)
+    if live.status == SessionStatus.BOT_HANDLING:
+        enter_waiting_queue(db, live)
+    return SessionStatus.WAITING_SALE
 
 
 @router.post("/register", response_model=TokenResponse, status_code=status.HTTP_201_CREATED)
@@ -275,10 +297,14 @@ def ask_in_customer_session(
     """Public/customer counterpart to `sale_chat.ask_in_session` — always retrieves at
     PUBLIC clearance (see agent_pipeline.run_pipeline). There is no HITL confirm-before-send
     step here because there is no second human to perform it: the customer IS the one reading
-    the answer, and nobody signs off on a commitment made to themselves. A price/commitment
-    answer is therefore withheld rather than confirmed — anonymous visitors into the
-    registration funnel, logged-in customers to a real Sale — which is what keeps every
-    customer-visible message `requires_hitl=False`.
+    the answer, and nobody signs off on a commitment made to themselves. Anything only a Sale
+    may confirm - the exact price of a unit, a discount, holding or depositing on a unit, a
+    viewing appointment, a loan plan - is therefore withheld rather than confirmed: asked
+    directly it is never sent to the AI at all (`intent.sale_only_topic`), and if a draft
+    drifts into it anyway (`guardrails.detect_customer_gated_answer`) the draft is dropped.
+    Either way anonymous visitors are invited to register and logged-in customers go to the
+    Live Inbox. A reference price range, with the date of its source, is what the customer
+    does get. That keeps every customer-visible message `requires_hitl=False`.
 
     Returns `None` once a live Sale is involved (WAITING_SALE/SALE_HANDLING): the message is
     still persisted, but the AI must stay completely silent from that point on so it never
@@ -317,6 +343,8 @@ def ask_in_customer_session(
 
     is_anonymous = session.customer_id is None
     gate: Literal["turn_limit", "daily_limit", "closing_intent", "human_request"] | None = None
+    gate_topic: str | None = None
+    requires_hitl = False  # never True here: nobody could confirm a card before the customer reads it
     used_cache = False
     duration_ms = 0.0
     new_status = SessionStatus(session.status)
@@ -337,13 +365,20 @@ def ask_in_customer_session(
         gate = "daily_limit"
         answer_text = _DAILY_LIMIT_ANONYMOUS_MESSAGE if is_anonymous else _DAILY_LIMIT_REGISTERED_MESSAGE
         verifier_score, requires_hitl, faithfulness, answer_relevancy = 0.0, False, None, None
+    elif (topic := sale_only_topic(payload.content)) is not None:
+        # Exact unit prices, discounts, holds, deposits, appointments and loans are a Sale's to
+        # confirm, so the AI does not answer them at all: a logged-in customer goes to the Live
+        # Inbox, an anonymous visitor is invited to register first.
+        gate_topic = topic
+        if is_anonymous:
+            gate = "closing_intent"
+            answer_text = _SALE_ONLY_REGISTER_MESSAGE
+        else:
+            new_status = _enter_sale_queue(db, session)
+            answer_text = _SALE_ONLY_HANDOFF_MESSAGE
+        verifier_score, requires_hitl, faithfulness, answer_relevancy = 0.0, False, None, None
     elif not is_anonymous and needs_human_handoff(payload.content):
-        if session.customer_id is None:
-            raise RuntimeError("An authenticated customer session has no customer id.")
-        live = get_or_create_live_session(db, session.customer_id, project_id=session.project_id)
-        new_status = SessionStatus.WAITING_SALE
-        if live.status == SessionStatus.BOT_HANDLING:
-            enter_waiting_queue(db, live)
+        new_status = _enter_sale_queue(db, session)
         answer_text = _HANDOFF_DIRECT_REQUEST_MESSAGE if wants_human_agent(payload.content) else _HANDOFF_NOTICE_MESSAGE
         verifier_score, requires_hitl, faithfulness, answer_relevancy = 0.0, False, None, None
     else:
@@ -360,20 +395,21 @@ def ask_in_customer_session(
         duration_ms = round((time.perf_counter() - started) * 1000, 2)
         used_cache = result.used_cache
 
-        if result.requires_hitl:
-            answer_text = result.draft_answer
-            verifier_score = result.verifier_score
-            faithfulness = result.faithfulness
-            answer_relevancy = result.answer_relevancy
-            requires_hitl = False
-            emotion = MessageEmotion(result.emotion) if result.emotion else emotion
-            quick_replies = result.quick_replies
-            listings = result.listings
-            suggested_questions = result.suggested_questions
-            images = result.images
+        if detect_customer_gated_answer(result.draft_answer):
+            # The draft states something only a Sale may confirm (a commitment, a discount, the
+            # price of one specific unit). Withhold it rather than send it: a customer has no
+            # second human to sign it off.
+            gate_topic = "answer_withheld"
+            verifier_score, faithfulness, answer_relevancy = 0.0, None, None
+            if is_anonymous:
+                gate = "closing_intent"
+                answer_text = _SALE_ONLY_REGISTER_MESSAGE
+            else:
+                new_status = _enter_sale_queue(db, session)
+                answer_text = _SALE_ONLY_HANDOFF_MESSAGE
         else:
             answer_text = result.draft_answer
-            verifier_score, requires_hitl = result.verifier_score, False
+            verifier_score = result.verifier_score
             faithfulness, answer_relevancy = result.faithfulness, result.answer_relevancy
             emotion = MessageEmotion(result.emotion) if result.emotion else None
             quick_replies = result.quick_replies
@@ -389,6 +425,7 @@ def ask_in_customer_session(
         customer_id=session.customer_id,
         is_anonymous=is_anonymous,
         gate=gate,
+        gate_topic=gate_topic,
         status=new_status,
         verifier_score=verifier_score,
         faithfulness=faithfulness,

@@ -32,6 +32,7 @@ from dataclasses import dataclass, field
 from typing import Any, TypedDict
 
 from langgraph.graph import END, START, StateGraph
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from backend.ai import guardrails, prompts
@@ -57,6 +58,7 @@ from backend.core import tracing
 from backend.core.config import get_settings
 from backend.core.enums import DocumentVisibility, MessageEmotion, MessageSender
 from backend.core.llm_router import LLMError, generate_json, llm_available
+from backend.models.document import Document
 from backend.models.project import Project
 from backend.repositories.project import all_projects
 from backend.services.chat import (
@@ -474,6 +476,7 @@ def _retrieve(state: PipelineState) -> dict[str, Any]:
             if not needs_inventory and not catalog_context:
                 return {"notice": RETRIEVAL_ERROR_MESSAGE}
         else:
+            _attach_document_dates(state.get("db"), hits)
             top_score = hits[0].get("score") if hits else None
             tracing.step(
                 "retrieve",
@@ -497,6 +500,36 @@ def _retrieve(state: PipelineState) -> dict[str, Any]:
         "needs_document_retrieval": needs_document_retrieval,
         "project_id": inventory_project_id,
     }
+
+
+def _attach_document_dates(db: Session | None, hits: list[dict]) -> None:
+    """Stamp each hit with its document's date (`dd/mm/yyyy`) so the answer can cite how old a price is.
+
+    The date is the document's `effective_date` when it has one, otherwise its upload date. Best
+    effort: without a session, or on a database error, the hits are simply left undated.
+    """
+    ids = {hit.get("document_id") for hit in hits if isinstance(hit.get("document_id"), int)}
+    if db is None or not ids:
+        return
+    try:
+        rows = db.execute(
+            select(Document.id, Document.effective_date, Document.uploaded_at, Document.created_at).where(
+                Document.id.in_(ids)
+            )
+        ).all()
+    except Exception:
+        logger.warning(
+            "Could not read document dates.", exc_info=True, extra={"event": "pipeline.document_dates.failed"}
+        )
+        return
+    dates = {}
+    for row in rows:
+        stamp = row.effective_date or (row.uploaded_at or row.created_at)
+        if stamp is not None:
+            dates[row.id] = stamp.strftime("%d/%m/%Y")
+    for hit in hits:
+        if hit.get("document_id") in dates:
+            hit["document_date"] = dates[hit["document_id"]]
 
 
 def _rag_project_scope_ids(db: Session | None, project_id: str | None) -> list[str] | None:
