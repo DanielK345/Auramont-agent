@@ -56,7 +56,7 @@ from backend.ai.intent import needs_inventory as query_needs_inventory
 from backend.core import tracing
 from backend.core.config import get_settings
 from backend.core.enums import DocumentVisibility, MessageEmotion, MessageSender
-from backend.core.llm_router import generate_json
+from backend.core.llm_router import LLMError, generate_json, llm_available
 from backend.models.project import Project
 from backend.repositories.project import all_projects
 from backend.services.chat import (
@@ -110,6 +110,12 @@ LOW_CONFIDENCE_MESSAGE_PUBLIC = (
 )
 RETRIEVAL_ERROR_MESSAGE = "Tạm thời không tra cứu được tài liệu, vui lòng thử lại sau."
 GENERATION_ERROR_MESSAGE = "Tạm thời không tạo được câu trả lời, vui lòng thử lại sau."
+# Every configured LLM provider failed or is circuit-open (or none has an API key), as opposed
+# to one bad generation. Said plainly so the user knows retrying right away will not help.
+LLM_UNAVAILABLE_MESSAGE = (
+    "Hệ thống AI hiện không hoạt động nên chưa thể trả lời lúc này. "
+    "Vui lòng thử lại sau ít phút, hoặc nhắn 'gặp tư vấn viên' để được hỗ trợ trực tiếp."
+)
 PREFLIGHT_MESSAGES = {
     "prompt_injection": (
         "Mình chỉ hỗ trợ thông tin về các dự án bất động sản của Auremont và không thể thay đổi cách "
@@ -150,6 +156,7 @@ NOTICE_MESSAGES = frozenset(
         LOW_CONFIDENCE_MESSAGE_PUBLIC,
         RETRIEVAL_ERROR_MESSAGE,
         GENERATION_ERROR_MESSAGE,
+        LLM_UNAVAILABLE_MESSAGE,
     }
 )
 
@@ -766,7 +773,7 @@ def _generate(state: PipelineState) -> dict[str, Any]:
                 low_latency=True,
                 timeout_seconds=settings.generate_timeout_seconds,
             )
-    except Exception:
+    except Exception as exc:
         logger.exception(
             "Answer generation failed.",
             extra={
@@ -782,6 +789,10 @@ def _generate(state: PipelineState) -> dict[str, Any]:
             ok=False,
             duration_ms=round((time.perf_counter() - started) * 1000, 2),
         )
+        # A single provider re-raises its own exception rather than LLMError, so also ask the
+        # breakers: nothing left to try means the LLM is down, not that this one reply failed.
+        if isinstance(exc, LLMError) or not llm_available():
+            return {"notice": LLM_UNAVAILABLE_MESSAGE}
         return {"notice": GENERATION_ERROR_MESSAGE}
 
     if parsed is None:
@@ -1393,7 +1404,11 @@ def _run_traced(
 
     notice = state.get("notice")
     if notice:
-        notice_is_system_failure = notice in (RETRIEVAL_ERROR_MESSAGE, GENERATION_ERROR_MESSAGE)
+        notice_is_system_failure = notice in (
+            RETRIEVAL_ERROR_MESSAGE,
+            GENERATION_ERROR_MESSAGE,
+            LLM_UNAVAILABLE_MESSAGE,
+        )
         tracing.set_outcome(
             outcome="notice",
             verifier_score=state.get("verifier_score", 0.0),

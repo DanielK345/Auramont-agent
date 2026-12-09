@@ -51,6 +51,7 @@ from backend.routers import (
     documents,
     feedback,
     hitl,
+    llm_status,
     news,
     projects,
     sale_chat,
@@ -130,6 +131,7 @@ app.include_router(billing.router, prefix="/api/v1")
 app.include_router(admin_billing.router, prefix="/api/v1")
 
 app.include_router(customer_chat.router, prefix="/api/v1")
+app.include_router(llm_status.router, prefix="/api/v1")
 
 if settings.app_env == "development":
     app.include_router(dev_seed.router)

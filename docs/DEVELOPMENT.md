@@ -94,6 +94,7 @@ Things worth knowing:
   - **Retrieval** degrades to the local BM25 channel only, *if* `HYBRID_SEARCH_ENABLED=true` (the collection must have been indexed with sparse vectors). Keyword matches such as unit codes and "2PN" still work; purely semantic matches are lost. The event is `retrieval.embed.degraded`. With hybrid search off there is no fallback and the turn fails as before.
   - **Semantic cache** treats the failure as a miss.
   - **Document ingestion** fails: an index without dense vectors would be incomplete, so it is better to retry once the provider is back.
+- **Status light.** `GET /api/v1/llm/status` (public, no LLM call) reports which provider/model would answer next and whether any can, from breaker state alone; the navbar's `LlmStatusBadge` polls it every 15 s (green + model name, red when no provider is usable or none has a key). A key that has never been tried shows green until the first request fails. When every provider is down, the chat answers with `LLM_UNAVAILABLE_MESSAGE` instead of the generic generation error.
 - **Latency.** On the live path every provider tried costs up to its timeout (`GENERATE_TIMEOUT_SECONDS`), so one failing call can exceed the 5 s budget; the breaker is what makes the *following* calls fast.
 - **Model names.** `OPENAI_MODEL` and `DEEPSEEK_MODEL` replace the `GEMINI_MODEL_*` setting for those providers. DeepSeek has no schema-constrained mode, so the schema is put in the prompt and the result is validated afterwards.
 - **State is per process** and resets on restart.

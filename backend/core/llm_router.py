@@ -294,6 +294,49 @@ def breaker_status() -> list[dict[str, Any]]:
     return [get_breaker(name).snapshot() for name in configured_providers(get_settings())]
 
 
+def _provider_model(provider: str, settings: Settings) -> str:
+    """The model a provider would be asked for, as shown to users."""
+    if provider == "openai":
+        return settings.openai_model
+    if provider == "deepseek":
+        return settings.deepseek_model
+    return settings.gemini_model_accurate
+
+
+def llm_status() -> dict[str, Any]:
+    """Whether text generation can currently work, and which provider/model would serve it.
+
+    Reads breaker state only - it never calls a provider, so it is free to poll. A provider
+    counts as usable unless its breaker is OPEN; a key that has never been tried (or is
+    wrong but has not failed yet) therefore shows as usable until the first request proves
+    otherwise. `active` is the first usable provider in fallback order, i.e. the one the
+    next request will try first.
+    """
+    settings = get_settings()
+    providers: list[dict[str, Any]] = []
+    for name in configured_providers(settings):
+        snapshot = get_breaker(name).snapshot()
+        providers.append(
+            {
+                "provider": name,
+                "model": _provider_model(name, settings),
+                "state": snapshot["state"],
+                "available": snapshot["state"] != BreakerState.OPEN.value,
+            }
+        )
+    active = next((item for item in providers if item["available"]), None)
+    return {
+        "available": active is not None,
+        "active": {"provider": active["provider"], "model": active["model"]} if active else None,
+        "providers": providers,
+    }
+
+
+def llm_available() -> bool:
+    """True when at least one configured provider is not circuit-open."""
+    return bool(llm_status()["available"])
+
+
 # --------------------------------------------------------------------------------------
 # Providers
 # --------------------------------------------------------------------------------------

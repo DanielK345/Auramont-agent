@@ -3,6 +3,7 @@ import { NavLink, useLocation, useNavigate } from "react-router-dom";
 import { useTheme } from "../context/ThemeContext";
 import { useAuth } from "../hooks/useAuth";
 import { saleLiveApi } from "../api/saleLive";
+import { LlmStatusBadge } from "./LlmStatusBadge";
 import { CATALOG } from "../types/catalog";
 import { ZONES } from "../routes/sale/inventory/registry";
 import type { UserRole } from "../types";
@@ -397,6 +398,7 @@ export function TopNavbar() {
       </nav>
 
       <div className="topnav-right">
+        <LlmStatusBadge />
         <button
           className="topnav-util"
           type="button"
