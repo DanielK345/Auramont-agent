@@ -19,6 +19,13 @@ services:
         sync: false
       - key: COHERE_API_KEY
         sync: false
+      # Retrieval flags are declared here, not left to the code defaults, so a deploy states
+      # what it runs. Keep RERANK_ENABLED=true only together with COHERE_API_KEY; without the
+      # key the app logs a warning at startup and traces every query as degraded.
+      - key: HYBRID_SEARCH_ENABLED
+        value: "true"
+      - key: RERANK_ENABLED
+        value: "true"
       - key: DATABASE_URL
         sync: false
       - key: REDIS_URL
