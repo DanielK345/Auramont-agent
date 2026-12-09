@@ -51,7 +51,7 @@ def test_notice_carries_images_for_a_genuine_decline(monkeypatch):
         "_get_graph",
         lambda: _FakeGraph(
             {
-                "notice": agent_pipeline.LOW_CONFIDENCE_MESSAGE_PUBLIC,
+                "notice": agent_pipeline.LOW_CONFIDENCE_LEAD_PUBLIC,
                 "images": [{"url": "https://cdn/p/x/anh.jpg", "project_id": "x", "project_name": "X"}],
             }
         ),
@@ -59,7 +59,7 @@ def test_notice_carries_images_for_a_genuine_decline(monkeypatch):
 
     result = agent_pipeline.run_pipeline("Giá căn 2PN?")
 
-    assert result.draft_answer == agent_pipeline.LOW_CONFIDENCE_MESSAGE_PUBLIC
+    assert result.draft_answer == agent_pipeline.LOW_CONFIDENCE_LEAD_PUBLIC
     assert result.images == [{"url": "https://cdn/p/x/anh.jpg", "project_id": "x", "project_name": "X"}]
 
 

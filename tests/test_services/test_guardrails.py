@@ -156,7 +156,7 @@ def test_retry_is_skipped_when_it_cannot_fit_the_latency_budget(monkeypatch):
     result = agent_pipeline.run_pipeline("Giá căn 2PN và tiến độ thanh toán?")
 
     assert len(calls) == 1
-    assert result.draft_answer == agent_pipeline.LOW_CONFIDENCE_MESSAGE_INTERNAL
+    assert result.draft_answer.startswith(agent_pipeline.LOW_CONFIDENCE_LEAD_INTERNAL)
 
 
 def test_retry_still_happens_inside_the_budget(monkeypatch):

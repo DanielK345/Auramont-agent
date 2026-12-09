@@ -52,7 +52,7 @@ def _conversation_history(db: Session, session_id: int) -> list[dict]:
     messages = [
         message
         for message in list_messages_for_session(db, session_id)
-        if message.sender == MessageSender.SALE or message.content not in agent_pipeline.NOTICE_MESSAGES
+        if message.sender == MessageSender.SALE or not agent_pipeline.is_notice_message(message.content)
     ]
     return history_for_pipeline(messages)
 

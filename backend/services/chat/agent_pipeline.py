@@ -35,7 +35,7 @@ from langgraph.graph import END, START, StateGraph
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from backend.ai import guardrails, prompts
+from backend.ai import guardrails, partial_answer, prompts
 from backend.ai.answer_cleanup import (
     append_nearest_image_note,
     correct_unit_count,
@@ -106,11 +106,10 @@ INVENTORY_NEEDS_PROJECT_MESSAGE_PUBLIC = (
     "Dạ bên em hiện có nhiều dự án khác nhau, anh chị đang quan tâm dự án nào để em kiểm tra "
     "tồn kho chính xác giúp mình ạ?"
 )
-LOW_CONFIDENCE_MESSAGE_INTERNAL = "Không đủ thông tin, liên hệ Admin."
-LOW_CONFIDENCE_MESSAGE_PUBLIC = (
-    "Auremont chưa đủ thông tin để trả lời chính xác câu này. Bạn có thể hỏi cụ thể hơn, "
-    "hoặc để lại thông tin liên hệ để được hỗ trợ nhanh nhất nhé."
-)
+# The "level C" reply is built per question (see backend/ai/partial_answer.py); only its
+# opening line is fixed, which is how a stored one is recognised as a notice.
+LOW_CONFIDENCE_LEAD_INTERNAL = partial_answer.LEAD_INTERNAL
+LOW_CONFIDENCE_LEAD_PUBLIC = partial_answer.LEAD_PUBLIC
 RETRIEVAL_ERROR_MESSAGE = "Tạm thời không tra cứu được tài liệu, vui lòng thử lại sau."
 GENERATION_ERROR_MESSAGE = "Tạm thời không tạo được câu trả lời, vui lòng thử lại sau."
 # Every configured LLM provider failed or is circuit-open (or none has an API key), as opposed
@@ -155,8 +154,6 @@ NOTICE_MESSAGES = frozenset(
         EMPTY_STATE_MESSAGE_INTERNAL,
         EMPTY_STATE_MESSAGE_PUBLIC,
         INVENTORY_UNAVAILABLE_MESSAGE,
-        LOW_CONFIDENCE_MESSAGE_INTERNAL,
-        LOW_CONFIDENCE_MESSAGE_PUBLIC,
         RETRIEVAL_ERROR_MESSAGE,
         GENERATION_ERROR_MESSAGE,
         LLM_UNAVAILABLE_MESSAGE,
@@ -168,8 +165,21 @@ def _empty_state_message(clearance: DocumentVisibility) -> str:
     return EMPTY_STATE_MESSAGE_PUBLIC if clearance == DocumentVisibility.PUBLIC else EMPTY_STATE_MESSAGE_INTERNAL
 
 
-def _low_confidence_message(clearance: DocumentVisibility) -> str:
-    return LOW_CONFIDENCE_MESSAGE_PUBLIC if clearance == DocumentVisibility.PUBLIC else LOW_CONFIDENCE_MESSAGE_INTERNAL
+def is_notice_message(content: str) -> bool:
+    """Whether a stored assistant message is a canned notice rather than a real answer."""
+    return content in NOTICE_MESSAGES or partial_answer.is_partial_answer(content)
+
+
+def _project_label(state: "PipelineState") -> str | None:
+    """Name of the project the question is about, from the session scope or the first hit."""
+    db = state.get("db")
+    project_id = state.get("project_id") or next(
+        (doc["project_id"] for doc in state.get("retrieved_docs") or [] if doc.get("project_id")), None
+    )
+    if db is None or not project_id:
+        return None
+    project = db.get(Project, project_id)
+    return project.name if project else None
 
 
 def _inventory_needs_project_message(clearance: DocumentVisibility) -> str:
@@ -1274,7 +1284,16 @@ def _bump_retry(state: PipelineState) -> dict[str, Any]:
 
 
 def _low_confidence(state: PipelineState) -> dict[str, Any]:
-    return {"notice": _low_confidence_message(state.get("clearance", DocumentVisibility.INTERNAL))}
+    """Level C: say what was found, what is missing and what to do next, not a bare decline."""
+    docs = state.get("retrieved_docs") or []
+    project = _project_label(state)
+    if state.get("clearance", DocumentVisibility.INTERNAL) == DocumentVisibility.PUBLIC:
+        message, quick_replies = partial_answer.build_customer_reply(state["query"], project=project, docs=docs)
+    else:
+        message = partial_answer.build_sale_reply(state["query"], project=project, docs=docs)
+        quick_replies = []
+    # Overwrites the declined draft's quick replies, which must not ride along with this notice.
+    return {"notice": message, "quick_replies": quick_replies}
 
 
 def _build_graph():
@@ -1459,6 +1478,7 @@ def _run_traced(
             failure_mode=state.get("failure_mode"),
             verifier_feedback=state.get("verifier_feedback"),
             emotion=state.get("notice_emotion", MessageEmotion.REGRETFUL),
+            quick_replies=(state.get("quick_replies") or []) if partial_answer.is_partial_answer(notice) else [],
         )
 
     result = PipelineResult(

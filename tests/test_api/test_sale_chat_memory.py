@@ -8,6 +8,7 @@ deliberately left out.
 import pytest
 from fastapi.testclient import TestClient
 
+from backend.ai import partial_answer
 from backend.core.deps import get_current_user
 from backend.core.enums import UserRole
 from backend.core.mysql_client import get_db
@@ -102,7 +103,7 @@ def test_edge_case_notices_are_not_replayed_as_context(client, captured, monkeyp
         agent_pipeline,
         "run_pipeline",
         lambda query, project_id=None, db=None, history=None, **_kwargs: PipelineResult(
-            agent_pipeline.LOW_CONFIDENCE_MESSAGE_INTERNAL, [], 0.0, False
+            partial_answer.build_sale_reply("Gia can 2PN?", project=None, docs=[]), [], 0.0, False
         ),
     )
     _ask(client, session_id, "Gia can 2PN?")
@@ -116,7 +117,7 @@ def test_edge_case_notices_are_not_replayed_as_context(client, captured, monkeyp
 
     contents = [turn["content"] for turn in captured[-1]]
     assert contents == ["Gia can 2PN?"]
-    assert agent_pipeline.LOW_CONFIDENCE_MESSAGE_INTERNAL not in contents
+    assert not any(partial_answer.is_partial_answer(content) for content in contents)
 
 
 def test_sessions_do_not_share_memory(client, captured):
