@@ -1,15 +1,17 @@
 {
   "meta": {
-    "when": "2026-12-09 13:03 UTC",
+    "when": "2026-12-09 14:12 UTC",
     "cases": 25,
     "chunks": 136,
     "documents": 34,
-    "embedding": "local:BAAI/bge-m3"
+    "embedding": "local:BAAI/bge-m3",
+    "phase2": true
   },
   "results": [
     {
       "config": "dense only",
       "measured": true,
+      "rerank_provider": null,
       "recall@5": 0.88,
       "mrr": 0.753,
       "mrr_by_kind": {
@@ -17,8 +19,37 @@
         "policy": 0.483,
         "price": 1.0
       },
-      "latency_p50_s": 0.112,
-      "latency_p95_s": 0.211,
+      "latency_p50_s": 0.096,
+      "latency_p95_s": 0.189,
+      "latency_samples": 75,
+      "fallbacks": 0,
+      "ranks": {
+        "palma-2pn-price": 1,
+        "palma-3pn-lift-area": 1,
+        "palma-amenity-floor": 0,
+        "palma-handover": 1,
+        "palma-developer": 1,
+        "hai-au-early-payment": 2,
+        "hai-au-loan-term": 3,
+        "hai-au-deposit": 3,
+        "hai-au-shape": 1,
+        "hai-au-street": 1,
+        "ha08-vinmec": 1,
+        "ha08-finishing-package": 3,
+        "ha08-interest-after-grace": 1,
+        "beverly-early-bird": 3,
+        "beverly-installments": 0,
+        "beverly-loan": 0,
+        "beverly-studio-price": 1,
+        "beverly-3br-area": 1,
+        "zurich-zr2-gift": 1,
+        "zurich-developer": 1,
+        "zurich-handover": 1,
+        "zurich-2br-price": 1,
+        "pavilion-p4-floors": 1,
+        "pavilion-frontage": 1,
+        "pavilion-handover": 1
+      },
       "misses": [
         "palma-amenity-floor",
         "beverly-installments",
@@ -28,6 +59,7 @@
     {
       "config": "hybrid (dense + BM25, RRF)",
       "measured": true,
+      "rerank_provider": null,
       "recall@5": 0.92,
       "mrr": 0.84,
       "mrr_by_kind": {
@@ -35,17 +67,131 @@
         "policy": 0.7,
         "price": 0.9
       },
-      "latency_p50_s": 0.118,
-      "latency_p95_s": 0.212,
+      "latency_p50_s": 0.085,
+      "latency_p95_s": 0.113,
+      "latency_samples": 75,
+      "fallbacks": 0,
+      "ranks": {
+        "palma-2pn-price": 1,
+        "palma-3pn-lift-area": 1,
+        "palma-amenity-floor": 2,
+        "palma-handover": 1,
+        "palma-developer": 1,
+        "hai-au-early-payment": 2,
+        "hai-au-loan-term": 1,
+        "hai-au-deposit": 1,
+        "hai-au-shape": 1,
+        "hai-au-street": 1,
+        "ha08-vinmec": 1,
+        "ha08-finishing-package": 1,
+        "ha08-interest-after-grace": 1,
+        "beverly-early-bird": 1,
+        "beverly-installments": 0,
+        "beverly-loan": 0,
+        "beverly-studio-price": 1,
+        "beverly-3br-area": 2,
+        "zurich-zr2-gift": 2,
+        "zurich-developer": 1,
+        "zurich-handover": 1,
+        "zurich-2br-price": 1,
+        "pavilion-p4-floors": 1,
+        "pavilion-frontage": 1,
+        "pavilion-handover": 1
+      },
       "misses": [
         "beverly-installments",
         "beverly-loan"
       ]
     },
     {
-      "config": "hybrid + rerank",
-      "measured": false,
-      "reason": "COHERE_API_KEY is empty"
+      "config": "hybrid + Cohere rerank",
+      "measured": true,
+      "rerank_provider": "cohere",
+      "recall@5": 1.0,
+      "mrr": 0.824,
+      "mrr_by_kind": {
+        "overview": 0.933,
+        "policy": 0.707,
+        "price": 0.84
+      },
+      "latency_p50_s": 0.745,
+      "latency_p95_s": 1.286,
+      "latency_samples": 25,
+      "fallbacks": 0,
+      "ranks": {
+        "palma-2pn-price": 1,
+        "palma-3pn-lift-area": 1,
+        "palma-amenity-floor": 3,
+        "palma-handover": 1,
+        "palma-developer": 1,
+        "hai-au-early-payment": 3,
+        "hai-au-loan-term": 1,
+        "hai-au-deposit": 3,
+        "hai-au-shape": 1,
+        "hai-au-street": 1,
+        "ha08-vinmec": 1,
+        "ha08-finishing-package": 1,
+        "ha08-interest-after-grace": 1,
+        "beverly-early-bird": 1,
+        "beverly-installments": 5,
+        "beverly-loan": 5,
+        "beverly-studio-price": 1,
+        "beverly-3br-area": 5,
+        "zurich-zr2-gift": 1,
+        "zurich-developer": 1,
+        "zurich-handover": 1,
+        "zurich-2br-price": 1,
+        "pavilion-p4-floors": 1,
+        "pavilion-frontage": 1,
+        "pavilion-handover": 1
+      },
+      "misses": []
+    },
+    {
+      "config": "hybrid + local bge-reranker-v2-m3",
+      "measured": true,
+      "rerank_provider": "local",
+      "recall@5": 0.96,
+      "mrr": 0.893,
+      "mrr_by_kind": {
+        "overview": 0.95,
+        "policy": 0.883,
+        "price": 0.8
+      },
+      "latency_p50_s": 42.328,
+      "latency_p95_s": 53.576,
+      "latency_samples": 25,
+      "fallbacks": 0,
+      "ranks": {
+        "palma-2pn-price": 1,
+        "palma-3pn-lift-area": 1,
+        "palma-amenity-floor": 2,
+        "palma-handover": 1,
+        "palma-developer": 1,
+        "hai-au-early-payment": 1,
+        "hai-au-loan-term": 2,
+        "hai-au-deposit": 3,
+        "hai-au-shape": 1,
+        "hai-au-street": 1,
+        "ha08-vinmec": 1,
+        "ha08-finishing-package": 1,
+        "ha08-interest-after-grace": 1,
+        "beverly-early-bird": 1,
+        "beverly-installments": 1,
+        "beverly-loan": 1,
+        "beverly-studio-price": 1,
+        "beverly-3br-area": 0,
+        "zurich-zr2-gift": 1,
+        "zurich-developer": 1,
+        "zurich-handover": 1,
+        "zurich-2br-price": 1,
+        "pavilion-p4-floors": 1,
+        "pavilion-frontage": 1,
+        "pavilion-handover": 1
+      },
+      "misses": [
+        "beverly-3br-area"
+      ]
     }
   ]
 }

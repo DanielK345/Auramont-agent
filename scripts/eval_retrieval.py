@@ -13,12 +13,23 @@ A chunk is relevant when its document title contains `relevant_doc` and its text
 `relevant_text`. The run aborts if a case has no relevant chunk in the index at all, so a
 typo in the dataset cannot show up as a retrieval miss.
 
-The hybrid + rerank column needs a Cohere key; without one it is reported as not measured
-rather than silently falling back to the heuristic (which would just repeat "hybrid").
+Rerank is measured per provider (Cohere with its key, local bge-reranker-v2-m3 with its
+server up). A provider that is not available is reported as not measured, and a call that
+falls back to the heuristic is counted - such a run would otherwise just repeat "hybrid".
+The report's verdict applies the rule in `_verdict`: keep a reranker only if it adds a clear
+MRR gain over hybrid and its p95 leaves room for the LLM inside the chat latency budget.
 
 Usage (embedding provider and Qdrant must be reachable; see docs/DEVELOPMENT.md):
-    python scripts/eval_retrieval.py
-    python scripts/eval_retrieval.py --top-k 5 --repeats 3 --out eval/results
+    python scripts/eval_retrieval.py                  # everything in one go
+    python scripts/eval_retrieval.py --phase 1        # dense, hybrid, Cohere; keeps the index
+    python scripts/eval_retrieval.py --phase 2        # local reranker, from the kept index
+    python scripts/eval_retrieval.py --phase index    # rebuild the kept index (embeddings server up)
+
+The bge-m3 embeddings server and the bge-reranker-v2-m3 server together need more RAM than a
+15 GB machine can give Docker, so they can be run one after the other. Phase 1 (embeddings up,
+reranker down) also stores every question's query vector and its embedding time; phase 2
+(reranker up, embeddings down) retrieves with those stored vectors and adds the stored
+embedding time back to each latency, so the two phases stay comparable.
 """
 
 import argparse
@@ -26,12 +37,15 @@ import json
 import statistics
 import sys
 import time
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from backend.core import embeddings  # noqa: E402
+import httpx  # noqa: E402
+
+from backend.core import embeddings, tracing  # noqa: E402
 from backend.core.config import settings  # noqa: E402
 from backend.core.enums import DocumentVisibility  # noqa: E402
 from backend.core.qdrant_client import get_qdrant_client  # noqa: E402
@@ -103,111 +117,354 @@ def _percentile(values: list[float], pct: float) -> float:
     return ordered[min(len(ordered) - 1, round(pct / 100 * (len(ordered) - 1)))]
 
 
-def _run_config(name: str, *, hybrid: bool, rerank: bool, top_k: int, repeats: int) -> dict:
-    settings.hybrid_search_enabled = hybrid
-    settings.rerank_enabled = rerank
+# Minimum MRR gain over hybrid for a reranker to count as "clear", and the share of the chat
+# latency budget one retrieval may use (the LLM call and verifier need the rest).
+MIN_MRR_GAIN = 0.05
+RETRIEVAL_BUDGET_SHARE = 0.5
 
-    reciprocal_ranks: list[float] = []
-    by_kind: dict[str, list[float]] = {}
-    misses: list[str] = []
+
+@dataclass(frozen=True)
+class ConfigSpec:
+    name: str
+    hybrid: bool
+    rerank_provider: str | None = None
+    repeats: int = 3
+    min_interval_s: float = 0.0  # spacing between calls, for rate-limited providers
+    # Query-embedding seconds to add per question when the vectors were embedded in an earlier phase.
+    embed_seconds: dict[str, float] | None = None
+
+
+_rerank_steps: list[dict] = []
+
+
+def _spy_on_rerank_trace() -> None:
+    """Record every `rerank` trace step, to tell a real rerank from a silent fallback."""
+    original = tracing.step
+
+    def _spy(name: str, **fields) -> None:
+        if name == "rerank":
+            _rerank_steps.append(fields)
+        original(name, **fields)
+
+    tracing.step = _spy
+
+
+def _run_config(spec: ConfigSpec, *, top_k: int) -> dict:
+    settings.hybrid_search_enabled = spec.hybrid
+    settings.rerank_enabled = spec.rerank_provider is not None
+    if spec.rerank_provider:
+        settings.rerank_provider = spec.rerank_provider  # type: ignore[assignment]
+
+    ranks: dict[str, int] = {}
     latencies: list[float] = []
+    fallbacks = 0
+    last_call = 0.0
 
     for case in RETRIEVAL_CASES:
-        rank = 0
-        for repeat in range(repeats):
+        for repeat in range(spec.repeats):
+            wait = spec.min_interval_s - (time.monotonic() - last_call)
+            if wait > 0:
+                time.sleep(wait)
             # A repeat of the same text would be answered from the query-embedding cache and
             # make the latency look better than a first-time question really is.
             embeddings.clear_query_embedding_cache()
+            _rerank_steps.clear()
+            last_call = time.monotonic()
             started = time.perf_counter()
             hits = rag_service.retrieve(case.query, DocumentVisibility.INTERNAL, top_k=top_k)
-            latencies.append(time.perf_counter() - started)
+            latencies.append(time.perf_counter() - started + (spec.embed_seconds or {}).get(case.query, 0.0))
+            if spec.rerank_provider and any(step.get("degraded") for step in _rerank_steps):
+                fallbacks += 1
             if repeat == 0:
-                rank = next((i for i, hit in enumerate(hits, 1) if _is_relevant(case, hit)), 0)
-        reciprocal_ranks.append(1 / rank if rank else 0.0)
-        by_kind.setdefault(case.kind, []).append(1 / rank if rank else 0.0)
-        if not rank:
-            misses.append(case.case_id)
+                print(f"  [{spec.name}] {case.case_id}: {latencies[-1]:.2f}s", file=sys.stderr, flush=True)
+                ranks[case.case_id] = next((i for i, hit in enumerate(hits, 1) if _is_relevant(case, hit)), 0)
+
+    reciprocal = {case_id: (1 / rank if rank else 0.0) for case_id, rank in ranks.items()}
+    by_kind: dict[str, list[float]] = {}
+    for case in RETRIEVAL_CASES:
+        by_kind.setdefault(case.kind, []).append(reciprocal[case.case_id])
 
     return {
-        "config": name,
+        "config": spec.name,
         "measured": True,
-        f"recall@{top_k}": round(sum(1 for r in reciprocal_ranks if r) / len(reciprocal_ranks), 3),
-        "mrr": round(statistics.mean(reciprocal_ranks), 3),
+        "rerank_provider": spec.rerank_provider,
+        f"recall@{top_k}": round(sum(1 for r in ranks.values() if r) / len(ranks), 3),
+        "mrr": round(statistics.mean(reciprocal.values()), 3),
         "mrr_by_kind": {kind: round(statistics.mean(v), 3) for kind, v in sorted(by_kind.items())},
         "latency_p50_s": round(statistics.median(latencies), 3),
         "latency_p95_s": round(_percentile(latencies, 95), 3),
-        "misses": misses,
+        "latency_samples": len(latencies),
+        "fallbacks": fallbacks,
+        "ranks": ranks,
+        "misses": [case_id for case_id, rank in ranks.items() if not rank],
     }
+
+
+CACHE_DIR = Path("eval/results/.cache")
+PHASE1_FILE = "phase1.json"
+
+
+def _embed_queries() -> dict[str, dict]:
+    """Embed every question once, timing it, so a later phase can run without the embeddings server."""
+    vectors: dict[str, dict] = {}
+    for case in RETRIEVAL_CASES:
+        embeddings.clear_query_embedding_cache()
+        started = time.perf_counter()
+        vector = embeddings.embed_query(case.query)
+        vectors[case.query] = {"vector": vector, "seconds": time.perf_counter() - started}
+    return vectors
+
+
+def _local_reranker_up() -> bool:
+    try:
+        return httpx.get(settings.rerank_base_url.rstrip("/") + "/health", timeout=3).status_code == 200
+    except httpx.HTTPError:
+        return False
+
+
+def _verdict(result: dict, baseline: dict, *, top_k: int) -> str:
+    """Keep / drop line for one reranker against hybrid, per the rule in the module docstring."""
+    gain = result["mrr"] - baseline["mrr"]
+    recall_gain = result[f"recall@{top_k}"] - baseline[f"recall@{top_k}"]
+    budget = settings.chat_latency_budget_seconds * RETRIEVAL_BUDGET_SHARE
+    summary = f"MRR {gain:+.3f}, recall@{top_k} {recall_gain:+.3f}, p95 {result['latency_p95_s']:.2f}s"
+    if result["fallbacks"]:
+        return (
+            f"INCONCLUSIVE - {result['fallbacks']} of {result['latency_samples']} calls fell back to the "
+            f"heuristic, so the scores mix reranked and un-reranked results ({summary})."
+        )
+    if gain < MIN_MRR_GAIN:
+        return f"DROP - the MRR gain is below the +{MIN_MRR_GAIN:.2f} bar for a clear improvement ({summary})."
+    if result["latency_p95_s"] > budget:
+        return (
+            f"TOO SLOW - clear gain, but p95 {result['latency_p95_s']:.2f}s exceeds "
+            f"{budget:.1f}s, the {RETRIEVAL_BUDGET_SHARE:.0%} of the {settings.chat_latency_budget_seconds}s "
+            f"chat budget that retrieval may use ({summary})."
+        )
+    return f"KEEP - clear gain and p95 within {budget:.1f}s ({summary})."
 
 
 def _render_markdown(results: list[dict], *, top_k: int, meta: dict) -> str:
     recall = f"recall@{top_k}"
+    measured = [r for r in results if r["measured"]]
+    baseline = next((r for r in measured if r["config"].startswith("hybrid") and not r["rerank_provider"]), None)
+    budget = settings.chat_latency_budget_seconds
+
     lines = [
-        "# Retrieval eval — dense vs hybrid vs hybrid + rerank",
+        "# Retrieval eval - dense vs hybrid vs hybrid + rerank",
         "",
-        f"Run: {meta['when']} · {meta['cases']} questions · {meta['chunks']} chunks from "
-        f"{meta['documents']} seed documents · embedding `{meta['embedding']}` · top_k={top_k}",
+        f"Run: {meta['when']} | {meta['cases']} questions | {meta['chunks']} chunks from "
+        f"{meta['documents']} seed documents | embedding `{meta['embedding']}` | top_k={top_k}",
         "",
-        f"| Config | {recall} | MRR | p50 (s) | p95 (s) | Missed |",
-        "| --- | --- | --- | --- | --- | --- |",
+        "## Results",
+        "",
+        f"| Config | {recall} | MRR | p50 (s) | p95 (s) | Calls | Fell back |",
+        "| --- | --- | --- | --- | --- | --- | --- |",
     ]
     for r in results:
         if not r["measured"]:
-            lines.append(f"| {r['config']} | n/a | n/a | n/a | n/a | not measured: {r['reason']} |")
+            lines.append(f"| {r['config']} | n/a | n/a | n/a | n/a | - | not measured: {r['reason']} |")
             continue
-        missed = ", ".join(r["misses"]) or "-"
+        fell_back = r["fallbacks"] if r["rerank_provider"] else "-"
         lines.append(
             f"| {r['config']} | {r[recall]:.3f} | {r['mrr']:.3f} | {r['latency_p50_s']:.3f} | "
-            f"{r['latency_p95_s']:.3f} | {missed} |"
+            f"{r['latency_p95_s']:.3f} | {r['latency_samples']} | {fell_back} |"
         )
-    kinds = sorted({k for r in results if r["measured"] for k in r["mrr_by_kind"]})
+
+    if baseline:
+        lines += ["", "## Verdict on rerank", ""]
+        reranked = [r for r in measured if r["rerank_provider"]]
+        if not reranked:
+            lines.append("No reranker was measured, so there is nothing to keep or drop yet.")
+        for r in reranked:
+            lines.append(f"- **{r['config']}**: {_verdict(r, baseline, top_k=top_k)}")
+        lines += [
+            "",
+            f"Rule: keep a reranker only if MRR rises by at least {MIN_MRR_GAIN:.2f} over hybrid, no call "
+            f"falls back to the heuristic, and p95 retrieval time is at most "
+            f"{RETRIEVAL_BUDGET_SHARE:.0%} of `chat_latency_budget_seconds` ({budget}s), leaving the rest "
+            "for the LLM and verifier.",
+        ]
+
+    kinds = sorted({k for r in measured for k in r["mrr_by_kind"]})
     if kinds:
-        lines += ["", "MRR by question kind:", "", "| Config | " + " | ".join(kinds) + " |"]
+        lines += ["", "## MRR by question kind", "", "| Config | " + " | ".join(kinds) + " |"]
         lines.append("| --- |" + " --- |" * len(kinds))
-        for r in results:
-            if r["measured"]:
-                lines.append(f"| {r['config']} | " + " | ".join(f"{r['mrr_by_kind'][k]:.3f}" for k in kinds) + " |")
+        for r in measured:
+            lines.append(f"| {r['config']} | " + " | ".join(f"{r['mrr_by_kind'][k]:.3f}" for k in kinds) + " |")
+
     lines += [
         "",
-        f"Latency is one `retrieve` call (query embedding + Qdrant + rerank), without the LLM; "
-        f"the chat budget is {settings.chat_latency_budget_seconds}s end to end.",
+        "## Rank of the first relevant chunk, per question",
+        "",
+        f"`-` means no relevant chunk in the top {top_k}. Rank 1 is best.",
+        "",
+        "| Question | Kind | " + " | ".join(r["config"] for r in measured) + " |",
+        "| --- | --- |" + " --- |" * len(measured),
+    ]
+    for case in RETRIEVAL_CASES:
+        cells = [str(r["ranks"][case.case_id] or "-") for r in measured]
+        lines.append(f"| {case.case_id} | {case.kind} | " + " | ".join(cells) + " |")
+
+    lines += [
+        "",
+        "## Method and caveats",
+        "",
+        "- Corpus: every `.docx` in `seed-data/documents/internal` and `public` (the conflict demo is left "
+        "out), parsed and chunked with the production chunker, indexed into a throw-away Qdrant collection "
+        "with both dense and BM25 vectors. Questions are not scoped to a project, so near-identical "
+        "templates of 17 projects compete with each other.",
+        "- A returned chunk is relevant when its document title contains the case's `relevant_doc` and its "
+        "text contains `relevant_text` (`eval/golden_dataset.py::RETRIEVAL_CASES`). Rank counts the first "
+        "relevant chunk among the chunks `retrieve` returns.",
+        f"- Latency is one `retrieve` call: query embedding, Qdrant and rerank, without the LLM. The chat "
+        f"budget is {budget}s end to end. Query-embedding cache is cleared before each call. p95 over "
+        "few samples is close to the maximum.",
+        *(
+            [
+                "- The local reranker was measured in a second phase with the embeddings server stopped: its "
+                "retrieval used query vectors stored in phase 1, and each latency includes that question's "
+                "stored embedding time, so it is comparable with the other rows."
+            ]
+            if meta.get("phase2")
+            else []
+        ),
+        "- A call that fell back to the heuristic (provider timeout, rate limit, server down) is counted in "
+        "`Fell back`; any non-zero count makes that row's scores unreliable.",
+        f"- Small sample ({meta['cases']} questions, {meta['chunks']} chunks): differences of one or two "
+        "questions are within noise; treat the table as a regression check, not a benchmark.",
+        "",
+        "Reproduce: see `scripts/eval_retrieval.py` (needs Qdrant, the embeddings service, and for the rerank "
+        "rows `COHERE_API_KEY` and/or `docker compose --profile reranker up -d reranker`).",
         "",
     ]
     return "\n".join(lines)
 
 
+def _local_spec(args: argparse.Namespace, embed_seconds: dict[str, float] | None) -> ConfigSpec:
+    return ConfigSpec(
+        LOCAL_NAME,
+        hybrid=True,
+        rerank_provider="local",
+        repeats=args.repeats,
+        embed_seconds=embed_seconds,
+    )
+
+
+LOCAL_NAME = "hybrid + local bge-reranker-v2-m3"
+COHERE_NAME = "hybrid + Cohere rerank"
+
+
+def _phase_one_results(args: argparse.Namespace) -> list[dict]:
+    specs: list[ConfigSpec | dict] = [
+        ConfigSpec("dense only", hybrid=False, repeats=args.repeats),
+        ConfigSpec("hybrid (dense + BM25, RRF)", hybrid=True, repeats=args.repeats),
+    ]
+    if settings.cohere_api_key:
+        specs.append(
+            ConfigSpec(
+                COHERE_NAME,
+                hybrid=True,
+                rerank_provider="cohere",
+                repeats=args.cohere_repeats,
+                min_interval_s=args.cohere_interval,
+            )
+        )
+    else:
+        specs.append({"config": COHERE_NAME, "measured": False, "reason": "COHERE_API_KEY is empty"})
+    return [spec if isinstance(spec, dict) else _run_config(spec, top_k=args.top_k) for spec in specs]
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--phase", choices=("all", "1", "2", "index"), default="all")
     parser.add_argument("--top-k", type=int, default=5)
     parser.add_argument("--repeats", type=int, default=3, help="runs per question, for latency percentiles")
+    parser.add_argument(
+        "--cohere-repeats", type=int, default=1, help="runs per question for Cohere (rate limited, so fewer)"
+    )
+    parser.add_argument(
+        "--cohere-interval",
+        type=float,
+        default=0.0,
+        help="seconds between Cohere calls; a trial key allows 10 calls per minute, so use 6.5",
+    )
+    parser.add_argument(
+        "--rerank-timeout",
+        type=float,
+        default=None,
+        help="timeout (s) for the local reranker; the setting is capped at 60s, but a CPU server can need "
+        "longer to be measured at all",
+    )
     parser.add_argument("--out", type=Path, default=Path("eval/results"))
     args = parser.parse_args()
+    if args.rerank_timeout is not None:
+        settings.rerank_local_timeout_seconds = args.rerank_timeout
 
-    corpus = _index_seed_documents()
-    _check_ground_truth(corpus)
-    try:
-        results = [
-            _run_config("dense only", hybrid=False, rerank=False, top_k=args.top_k, repeats=args.repeats),
-            _run_config(
-                "hybrid (dense + BM25, RRF)", hybrid=True, rerank=False, top_k=args.top_k, repeats=args.repeats
-            ),
-        ]
-        if settings.cohere_api_key:
-            results.append(
-                _run_config("hybrid + rerank", hybrid=True, rerank=True, top_k=args.top_k, repeats=args.repeats)
-            )
+    _spy_on_rerank_trace()
+    client = get_qdrant_client()
+
+    if args.phase == "2":
+        cached = json.loads((CACHE_DIR / PHASE1_FILE).read_text(encoding="utf-8"))
+        settings.qdrant_collection = COLLECTION
+        if not client.collection_exists(COLLECTION):
+            raise SystemExit("Run --phase 1 first: the kept index is gone.")
+        if not _local_reranker_up():
+            raise SystemExit(f"No reranker server at {settings.rerank_base_url}")
+        stored = cached["query_vectors"]
+        # The embeddings server is not running in this phase: serve the stored vectors.
+        rag_service.embed_query = lambda query: stored[query]["vector"]  # type: ignore[assignment]
+        embed_seconds = {query: item["seconds"] for query, item in stored.items()}
+        # Not deleted on failure: a run that dies half way (or is cut off) must not cost the
+        # index, which needs the embeddings server to rebuild.
+        # Phase 1 left a "not measured" placeholder for the local reranker; this run replaces it.
+        earlier = [r for r in cached["results"] if r["config"] != LOCAL_NAME]
+        results = [*earlier, _run_config(_local_spec(args, embed_seconds), top_k=args.top_k)]
+        client.delete_collection(COLLECTION)
+        meta = {**cached["meta"], "phase2": True}
+    elif args.phase == "index":
+        _check_ground_truth(_index_seed_documents())
+        print("Index rebuilt; its query vectors and phase 1 results are untouched.")
+        return 0
+    else:
+        corpus = _index_seed_documents()
+        _check_ground_truth(corpus)
+        query_vectors = _embed_queries() if args.phase == "1" else None
+        try:
+            results = _phase_one_results(args)
+            if args.phase == "all":
+                if _local_reranker_up():
+                    results.append(_run_config(_local_spec(args, None), top_k=args.top_k))
+                else:
+                    results.append(
+                        {
+                            "config": LOCAL_NAME,
+                            "measured": False,
+                            "reason": f"no reranker server at {settings.rerank_base_url}",
+                        }
+                    )
+            else:
+                results.append({"config": LOCAL_NAME, "measured": False, "reason": "phase 2 has not been run yet"})
+        except BaseException:
+            client.delete_collection(COLLECTION)
+            raise
+        meta = {
+            "when": datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC"),
+            "cases": len(RETRIEVAL_CASES),
+            "chunks": sum(len(texts) for texts in corpus.values()),
+            "documents": len(corpus),
+            "embedding": f"{settings.embedding_provider}:{settings.embedding_model}",
+            "phase2": False,
+        }
+        if args.phase == "all":
+            client.delete_collection(COLLECTION)
         else:
-            results.append({"config": "hybrid + rerank", "measured": False, "reason": "COHERE_API_KEY is empty"})
-    finally:
-        get_qdrant_client().delete_collection(COLLECTION)
+            CACHE_DIR.mkdir(parents=True, exist_ok=True)
+            (CACHE_DIR / PHASE1_FILE).write_text(
+                json.dumps({"meta": meta, "results": results, "query_vectors": query_vectors}, ensure_ascii=False),
+                encoding="utf-8",
+            )
 
-    meta = {
-        "when": datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC"),
-        "cases": len(RETRIEVAL_CASES),
-        "chunks": sum(len(texts) for texts in corpus.values()),
-        "documents": len(corpus),
-        "embedding": f"{settings.embedding_provider}:{settings.embedding_model}",
-    }
     args.out.mkdir(parents=True, exist_ok=True)
     markdown = _render_markdown(results, top_k=args.top_k, meta=meta)
     (args.out / "retrieval_eval.md").write_text(markdown, encoding="utf-8")

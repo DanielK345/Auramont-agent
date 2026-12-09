@@ -110,10 +110,12 @@ services:
     image: ghcr.io/huggingface/text-embeddings-inference:cpu-1.8
     container_name: ai20k_reranker
     profiles: ["reranker"]
+    # 8192 batch tokens OOM-killed the warm-up (attention memory grows with the square of the
+    # sequence length) on a ~10 GB Docker VM; 4096 fits, as it does for the embeddings service.
     # A rerank request carries every over-fetched candidate (top_k x 4), so the client batch
     # limit must be above that; --auto-truncate keeps a long chunk from failing the batch.
     command:
-      ["--model-id", "BAAI/bge-reranker-v2-m3", "--port", "80", "--max-batch-tokens", "8192", "--max-client-batch-size", "64", "--auto-truncate"]
+      ["--model-id", "BAAI/bge-reranker-v2-m3", "--port", "80", "--max-batch-tokens", "4096", "--max-client-batch-size", "64", "--auto-truncate"]
     ports:
       - "8082:80"
     volumes:
