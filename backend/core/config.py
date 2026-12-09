@@ -41,8 +41,8 @@ class Settings(BaseSettings):
     gemini_model_background: str = "gemini-3.5-flash-lite"
     # ---- LLM fallback chain (backend/core/llm_router.py) ----
     # Text/JSON generation tries these providers in `llm_provider_order`; a provider with no
-    # API key is skipped. Embeddings stay on Gemini: vectors from another model would not be
-    # comparable with what is already indexed in Qdrant.
+    # API key is skipped. Embeddings are configured separately (`embedding_provider` below):
+    # vectors from different models are not comparable, so they cannot fall back to each other.
     openai_api_key: str = ""
     openai_base_url: str = "https://api.openai.com/v1"
     openai_model: str = "gpt-4o-mini"
@@ -135,8 +135,19 @@ class Settings(BaseSettings):
     inventory_project_map: str = ""
 
     news_default_ttl_days: int = Field(default=180, ge=7, le=1095)
+    # Dense embeddings (backend/core/embeddings.py). `gemini` keeps the original setup; `openai`
+    # uses OPENAI_API_KEY; `local` talks to an OpenAI-compatible server at `embedding_base_url`
+    # (docker-compose's `embeddings` service serves BAAI/bge-m3, 1024 dimensions). Changing any
+    # of provider/model/dimensions needs a new QDRANT_COLLECTION and a full re-index.
+    embedding_provider: Literal["gemini", "openai", "local"] = "gemini"
     embedding_model: str = "gemini-embedding-001"
     embedding_dimensions: int = 768
+    embedding_base_url: str = ""
+    embedding_api_key: str = ""
+    embedding_timeout_seconds: float = Field(default=30.0, gt=0)
+    # Some models (e.g. the e5 family) expect "query: " / "passage: "; bge-m3 and OpenAI do not.
+    embedding_query_prefix: str = ""
+    embedding_document_prefix: str = ""
     upload_max_bytes: int = 20 * 1024 * 1024
     document_security_block_threshold: Literal["warning", "high_risk", "disabled"] = "high_risk"
     document_security_max_findings: int = Field(default=20, ge=1, le=200)

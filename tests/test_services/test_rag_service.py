@@ -5,8 +5,8 @@ from qdrant_client import models
 
 from backend.core.cohere_client import CohereRerankError
 from backend.core.config import settings
+from backend.core.embeddings import EmbeddingError
 from backend.core.enums import DocumentVisibility
-from backend.core.gemini_client import GeminiEmbeddingError
 from backend.core.sparse_embedding import embed_documents_sparse
 from backend.services.chat import rag_service
 
@@ -496,7 +496,7 @@ def test_non_positive_top_k_returns_empty(qdrant):
 
 def test_embedding_failure_becomes_retrieval_error(qdrant, monkeypatch):
     def _boom(query):
-        raise GeminiEmbeddingError("Gemini down")
+        raise EmbeddingError("Gemini down")
 
     monkeypatch.setattr(rag_service, "embed_query", _boom)
 
@@ -591,6 +591,54 @@ def test_sparse_embedding_failure_falls_back_to_dense_only(hybrid_qdrant, monkey
     assert hybrid_qdrant.query_calls[0]["using"] == "dense"
 
 
+def _dense_embedding_down(monkeypatch):
+    def _boom(query):
+        raise rag_service.EmbeddingError("gemini unavailable")
+
+    monkeypatch.setattr(rag_service, "embed_query", _boom)
+
+
+def test_dense_embedding_failure_degrades_to_bm25_only_instead_of_failing(hybrid_qdrant, monkeypatch):
+    """A Gemini outage or rejected key must cost retrieval quality, not the whole answer."""
+    _dense_embedding_down(monkeypatch)
+    monkeypatch.setattr(settings, "rerank_enabled", False)
+    hybrid_qdrant.points = [
+        _point("Căn 2PN mã OP3-CT1-0504.", score=6.0, document_id=1),
+        _point("Chính sách chung.", score=1.5, document_id=2),
+    ]
+
+    result = rag_service.retrieve("căn 2PN", DocumentVisibility.INTERNAL)
+
+    call = hybrid_qdrant.query_calls[0]
+    assert call["using"] == "sparse"
+    assert "prefetch" not in call
+    assert [hit["document_id"] for hit in result] == [1, 2]
+    assert all(0.0 <= hit["score"] < 1.0 for hit in result), "raw BM25 scores must be squashed into [0, 1)"
+    assert result[0]["score"] > result[1]["score"]
+
+
+def test_dense_failure_with_no_bm25_channel_either_is_a_retrieval_error(hybrid_qdrant, monkeypatch):
+    _dense_embedding_down(monkeypatch)
+
+    def _boom(query):
+        raise rag_service.SparseEmbeddingError("model missing")
+
+    monkeypatch.setattr(rag_service, "embed_query_sparse", _boom)
+
+    with pytest.raises(rag_service.RetrievalError, match="Could not embed"):
+        rag_service.retrieve("giá căn hộ", DocumentVisibility.INTERNAL)
+
+    assert hybrid_qdrant.query_calls == []
+
+
+def test_dense_failure_without_hybrid_search_still_fails_loudly(qdrant, monkeypatch):
+    """There is no keyword channel to fall back to, so say so rather than return nothing."""
+    _dense_embedding_down(monkeypatch)
+
+    with pytest.raises(rag_service.RetrievalError, match="Could not embed"):
+        rag_service.retrieve("giá căn hộ", DocumentVisibility.INTERNAL)
+
+
 def test_disabled_flag_never_embeds_the_sparse_query(qdrant, monkeypatch):
     calls = []
     monkeypatch.setattr(rag_service, "embed_query_sparse", lambda query: calls.append(query))
@@ -639,6 +687,29 @@ def live_qdrant(monkeypatch):
         category="subdivision_info",
     )
     return client
+
+
+def test_live_bm25_only_retrieval_works_against_real_qdrant_when_dense_embedding_is_down(live_qdrant, monkeypatch):
+    """The sparse-only query shape must be valid for a real collection, not just a fake client."""
+    monkeypatch.setattr(settings, "hybrid_search_enabled", True)
+    monkeypatch.setattr(settings, "rerank_enabled", False)
+    _dense_embedding_down(monkeypatch)
+
+    result = rag_service.retrieve("Giá căn 2PN?", DocumentVisibility.INTERNAL)
+
+    assert result, "BM25 should still find the price document"
+    assert result[0]["document_id"] == 1
+    assert 0.0 <= result[0]["score"] < 1.0
+
+
+def test_live_bm25_only_retrieval_still_enforces_visibility(live_qdrant, monkeypatch):
+    monkeypatch.setattr(settings, "hybrid_search_enabled", True)
+    monkeypatch.setattr(settings, "rerank_enabled", False)
+    _dense_embedding_down(monkeypatch)
+
+    result = rag_service.retrieve("Giá căn 2PN?", DocumentVisibility.PUBLIC)
+
+    assert 1 not in [hit["document_id"] for hit in result], "an internal price list must never reach a customer"
 
 
 def test_live_internal_clearance_reads_both_tiers(live_qdrant):

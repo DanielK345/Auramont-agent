@@ -27,8 +27,8 @@ from backend.core import tracing
 from backend.core.cohere_client import CohereRerankError
 from backend.core.cohere_client import rerank as cohere_rerank
 from backend.core.config import settings
+from backend.core.embeddings import EmbeddingError, embed_query
 from backend.core.enums import DocumentCategory, DocumentReviewStatus, DocumentVisibility
-from backend.core.gemini_client import GeminiEmbeddingError, embed_query
 from backend.core.qdrant_client import collection_exists_cached, get_qdrant_client
 from backend.core.sparse_embedding import SparseEmbeddingError, embed_query_sparse
 from backend.services.documents.vector_store_service import DENSE_VECTOR, SPARSE_VECTOR
@@ -113,11 +113,13 @@ def _build_query_filter(
     )
 
 
-def _points_to_hits(points: Iterable[Any], *, fused: bool) -> list[dict]:
+def _points_to_hits(points: Iterable[Any], *, fused: bool, bm25_only: bool = False) -> list[dict]:
     """Turn Qdrant points into the hit dicts the rest of the pipeline works with.
 
     `fused` selects the score scale: an RRF-fused score already lives in [0, 1], a raw
-    cosine does not and is rescaled from [-1, 1].
+    cosine does not and is rescaled from [-1, 1]. A raw BM25 score is unbounded, so
+    `bm25_only` squashes it into [0, 1) with the same ordering; it is only ever compared
+    with other hits of the same query.
     """
     hits: list[dict] = []
     for point in points:
@@ -133,10 +135,17 @@ def _points_to_hits(points: Iterable[Any], *, fused: bool) -> list[dict]:
                 "page": payload.get("page"),
                 "y_position": payload.get("y_position"),
                 "project_id": payload.get("project_id"),
-                "score": point.score if fused else (point.score + 1.0) / 2.0,
+                "score": _hit_score(point.score, fused=fused, bm25_only=bm25_only),
             }
         )
     return hits
+
+
+def _hit_score(raw: float, *, fused: bool, bm25_only: bool) -> float:
+    if bm25_only:
+        positive = max(raw, 0.0)
+        return positive / (positive + 1.0)
+    return raw if fused else (raw + 1.0) / 2.0
 
 
 def retrieve(
@@ -159,25 +168,42 @@ def retrieve(
     Returns `[]` when nothing has been ingested yet (the collection does not exist) — the
     Sale then sees the "Chưa có dữ liệu dự án" empty state rather than a system error.
 
-    Raises `RetrievalError` when Qdrant or Gemini genuinely fails.
+    Raises `RetrievalError` when Qdrant or the embedding provider genuinely fails.
     """
     if not query.strip() or top_k <= 0:
         return []
 
+    query_vector: list[float] | None = None
     try:
         query_vector = embed_query(query)
-    except GeminiEmbeddingError as exc:
-        logger.exception(
-            "Embedding the query failed.",
-            extra={"event": "retrieval.embed.failed", "project_id": project_id},
+    except EmbeddingError as exc:
+        if not settings.hybrid_search_enabled:
+            logger.exception(
+                "Embedding the query failed.",
+                extra={"event": "retrieval.embed.failed", "project_id": project_id},
+            )
+            raise RetrievalError("Could not embed the query.") from exc
+        # The dense channel needs the embedding provider; the BM25 channel is computed
+        # locally and is already in the index. An outage, exhausted credit or rejected key
+        # should cost retrieval quality, not the whole answer, so carry on with keywords only.
+        logger.warning(
+            "Dense query embedding failed; retrieving with the BM25 channel only.",
+            exc_info=True,
+            extra={"event": "retrieval.embed.degraded", "project_id": project_id},
         )
-        raise RetrievalError("Could not embed the query.") from exc
+        tracing.step("retrieve.degraded", reason="dense_embedding_failed", mode="bm25_only")
 
     sparse_query_vector = None
     if settings.hybrid_search_enabled:
         try:
             sparse_query_vector = embed_query_sparse(query)
-        except SparseEmbeddingError:
+        except SparseEmbeddingError as exc:
+            if query_vector is None:
+                logger.exception(
+                    "Neither the dense nor the BM25 query embedding worked.",
+                    extra={"event": "retrieval.embed.failed", "project_id": project_id},
+                )
+                raise RetrievalError("Could not embed the query.") from exc
             logger.warning(
                 "BM25 query embedding failed; retrieving with the dense channel only.",
                 exc_info=True,
@@ -197,7 +223,18 @@ def retrieve(
         if not collection_exists_cached(client, settings.qdrant_collection):
             return []
 
-        if sparse_query_vector is not None:
+        if query_vector is None:
+            # BM25 only (dense embedding failed). `sparse_query_vector` is set here: without
+            # it `retrieve` has already raised above.
+            response = client.query_points(
+                collection_name=settings.qdrant_collection,
+                query=sparse_query_vector,
+                using=SPARSE_VECTOR,
+                query_filter=query_filter,
+                limit=candidate_limit,
+                with_payload=True,
+            )
+        elif sparse_query_vector is not None:
             response = client.query_points(
                 collection_name=settings.qdrant_collection,
                 prefetch=[
@@ -239,9 +276,11 @@ def retrieve(
         )
         raise RetrievalError("Could not query Qdrant.") from exc
 
+    # BM25-only results skip the identifier heuristic for the same reason fused ones do:
+    # BM25 already matches codes exactly.
     fused = sparse_query_vector is not None
 
-    hits = _points_to_hits(response.points, fused=fused)
+    hits = _points_to_hits(response.points, fused=fused, bm25_only=query_vector is None)
 
     ranked = _rerank(query, hits, fused=fused)
     return _select_context(focus_query or query, ranked, top_k=top_k)

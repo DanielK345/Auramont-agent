@@ -90,7 +90,10 @@ Each provider has its own circuit breaker, so a dead provider stops costing a re
 
 Things worth knowing:
 
-- **Embeddings are not routed.** They stay on Gemini, because vectors from another model are not comparable with what Qdrant already holds. An invalid `GEMINI_API_KEY` therefore still breaks retrieval and ingestion even when OpenAI answers the chat.
+- **Embeddings are not routed.** They are configured separately with `EMBEDDING_PROVIDER` (`gemini`, `openai` or `local`; see `backend/core/embeddings.py`), because vectors from different models are not comparable and mixing them in one collection silently ruins retrieval. The default in `.env.example` is `local`: Hugging Face text-embeddings-inference serving `BAAI/bge-m3` (1024 dimensions, strong Vietnamese) from the `embeddings` service in `docker-compose.yml` (`docker compose up -d embeddings`; the first start downloads ~2.3 GB and CPU inference is slower than a hosted API). Any OpenAI-compatible server works for `local` (Ollama at `/v1`, vLLM). To switch provider, model or dimensions: set a **new** `QDRANT_COLLECTION` and re-index every document; the semantic cache collection is rebuilt empty automatically. What happens when embeddings fail (server down, exhausted credit, rejected key):
+  - **Retrieval** degrades to the local BM25 channel only, *if* `HYBRID_SEARCH_ENABLED=true` (the collection must have been indexed with sparse vectors). Keyword matches such as unit codes and "2PN" still work; purely semantic matches are lost. The event is `retrieval.embed.degraded`. With hybrid search off there is no fallback and the turn fails as before.
+  - **Semantic cache** treats the failure as a miss.
+  - **Document ingestion** fails: an index without dense vectors would be incomplete, so it is better to retry once the provider is back.
 - **Latency.** On the live path every provider tried costs up to its timeout (`GENERATE_TIMEOUT_SECONDS`), so one failing call can exceed the 5 s budget; the breaker is what makes the *following* calls fast.
 - **Model names.** `OPENAI_MODEL` and `DEEPSEEK_MODEL` replace the `GEMINI_MODEL_*` setting for those providers. DeepSeek has no schema-constrained mode, so the schema is put in the prompt and the result is validated afterwards.
 - **State is per process** and resets on restart.

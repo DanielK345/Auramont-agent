@@ -17,6 +17,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from backend.core.config import settings
+from backend.core.embeddings import embed_documents
 from backend.core.enums import (
     ConflictStatus,
     DocumentBlockReason,
@@ -25,7 +26,7 @@ from backend.core.enums import (
     DocumentStatus,
     LegalStatus,
 )
-from backend.core.gemini_client import embed_documents, is_gemini_quota_error
+from backend.core.gemini_client import is_gemini_quota_error
 from backend.core.minio_client import ensure_bucket, get_minio_client
 from backend.core.sparse_embedding import SparseEmbeddingError, embed_documents_sparse
 from backend.models.document import (

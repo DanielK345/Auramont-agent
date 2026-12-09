@@ -11,6 +11,8 @@ services:
     environment:
       DATABASE_URL: mysql+pymysql://salesmate:salesmate@mysql:3306/salesmate_db
       QDRANT_URL: http://qdrant:6333
+      # Only used when EMBEDDING_PROVIDER=local (the `embeddings` service below).
+      EMBEDDING_BASE_URL: http://embeddings:80/v1
       REDIS_URL: redis://redis:6379/0
       MINIO_ENDPOINT: minio:9000
       OBSERVABILITY_METRICS_ENABLED: ${OBSERVABILITY_METRICS_ENABLED:-true}
@@ -75,6 +77,27 @@ services:
     volumes:
       - qdrant_data:/qdrant/storage
 
+  # Self-hosted dense embeddings (EMBEDDING_PROVIDER=local): Hugging Face
+  # text-embeddings-inference serving BAAI/bge-m3 (1024 dimensions, strong Vietnamese).
+  # The first start downloads ~2.3 GB of weights into the `embeddings_data` volume; wait for
+  # the healthcheck before indexing. Skip this service by using another EMBEDDING_PROVIDER.
+  embeddings:
+    image: ghcr.io/huggingface/text-embeddings-inference:cpu-1.8
+    container_name: ai20k_embeddings
+    command: ["--model-id", "BAAI/bge-m3", "--port", "80"]
+    ports:
+      - "8081:80"
+    volumes:
+      - embeddings_data:/data
+    # The weights download can drop mid-way; retrying resumes from what is already cached.
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:80/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 40
+      start_period: 60s
+
   redis:
     image: redis:7-alpine
     container_name: ai20k_redis
@@ -114,3 +137,4 @@ volumes:
   qdrant_data:
   minio_data:
   redis_data:
+  embeddings_data:

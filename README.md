@@ -106,7 +106,7 @@ flowchart TB
 | :--- | :--- | :--- |
 | **Backend Core** | FastAPI • Python 3.11 • Pydantic v2 | Async REST API, validation, dependency injection |
 | **Orchestration** | LangGraph (`StateGraph`) | Stateful cyclic workflow with conditional branching |
-| **LLM & Embeddings** | Google Gemini (`gemini-3.5-flash-lite`, `gemini-embedding-001`) | Fast reasoning, structured JSON outputs, high-dimensional vector embeddings |
+| **LLM & Embeddings** | LLM chain OpenAI → Gemini → DeepSeek; embeddings `BAAI/bge-m3` (self-hosted), OpenAI or Gemini | Fast reasoning, structured JSON outputs, multilingual vector embeddings (see `EMBEDDING_PROVIDER`) |
 | **Reranking** | Cohere Rerank v3.5 *(optional hosted cross-encoder)* | Context ranking followed by local duplicate removal |
 | **Vector DB** | Qdrant | Dense vector search, optional BM25 sparse vectors, semantic QA cache |
 | **Relational DB** | MySQL 8.4 LTS • SQLAlchemy 2.0 • Alembic | Structured relational storage (users, sessions, messages, audit logs) |
@@ -175,7 +175,7 @@ docker compose up -d --build
 The project catalogue is seeded automatically, but the RAG knowledge base (Qdrant) starts empty. Ingest the
 sample documents in [`seed-data/documents/`](seed-data/documents/README.md) through the real upload pipeline:
 ```bash
-# Everything (34 documents; needs a fair amount of Gemini quota)
+# Everything (34 documents; run `docker compose up -d embeddings` first for the default bge-m3 embeddings)
 docker compose exec backend python scripts/ingest_sample_documents.py
 # Or a subset, e.g. on the Gemini free tier
 docker compose exec backend python scripts/ingest_sample_documents.py --project the-beverly --project hai-au

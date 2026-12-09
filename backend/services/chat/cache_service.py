@@ -22,8 +22,8 @@ from dataclasses import dataclass, field
 from qdrant_client import models
 
 from backend.core.config import settings
+from backend.core.embeddings import embed_query
 from backend.core.enums import DocumentVisibility
-from backend.core.gemini_client import embed_query
 from backend.core.qdrant_client import collection_exists_cached, forget_collection, get_qdrant_client
 
 logger = logging.getLogger(__name__)
@@ -178,10 +178,32 @@ def clear_cache() -> None:
         )
 
 
+# Vector size this process has already checked the cache collection against.
+_verified_dimensions: int | None = None
+
+
 def _ensure_cache_collection() -> None:
+    global _verified_dimensions
     client = get_qdrant_client()
     if collection_exists_cached(client, CACHE_COLLECTION):
-        return
+        if _verified_dimensions == settings.embedding_dimensions:
+            return
+        # The cache is disposable, unlike the document index: if the embedding model (and so
+        # the vector size) changed since it was built, drop it and start empty rather than
+        # failing every lookup and write with a dimension mismatch.
+        vectors = client.get_collection(CACHE_COLLECTION).config.params.vectors
+        size = getattr(vectors, "size", None)
+        if size is None or size == settings.embedding_dimensions:
+            _verified_dimensions = settings.embedding_dimensions
+            return
+        logger.warning(
+            "Semantic cache has %s-dimension vectors but embeddings are now %s; rebuilding it empty.",
+            size,
+            settings.embedding_dimensions,
+            extra={"event": "cache.rebuilt_for_dimensions"},
+        )
+        client.delete_collection(CACHE_COLLECTION)
+        forget_collection(client, CACHE_COLLECTION)
 
     client.create_collection(
         collection_name=CACHE_COLLECTION,
@@ -200,6 +222,7 @@ def _ensure_cache_collection() -> None:
         field_name="visibility",
         field_schema=models.PayloadSchemaType.KEYWORD,
     )
+    _verified_dimensions = settings.embedding_dimensions
 
 
 def _cache_filter(project_id: str | None, clearance: DocumentVisibility) -> models.Filter:
