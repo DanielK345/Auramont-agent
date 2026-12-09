@@ -90,6 +90,11 @@ class Settings(BaseSettings):
     sparse_model_name: str = "Qdrant/bm25"
 
     rerank_enabled: bool = False
+    # "cohere": hosted Cohere Rerank. "local": a text-embeddings-inference server running
+    # BAAI/bge-reranker-v2-m3 at `rerank_base_url` (the `reranker` compose profile).
+    rerank_provider: Literal["cohere", "local"] = "cohere"
+    rerank_base_url: str = "http://localhost:8082"
+    rerank_local_timeout_seconds: float = Field(default=4.0, gt=0, le=60)
     cohere_api_key: str = ""
     cohere_rerank_model: str = "rerank-v3.5"
     cohere_rerank_timeout_seconds: float = Field(default=1.5, gt=0, le=30)

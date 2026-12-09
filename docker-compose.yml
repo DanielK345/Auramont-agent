@@ -13,6 +13,8 @@ services:
       QDRANT_URL: http://qdrant:6333
       # Only used when EMBEDDING_PROVIDER=local (the `embeddings` service below).
       EMBEDDING_BASE_URL: http://embeddings:80/v1
+      # Only used when RERANK_PROVIDER=local (the optional `reranker` service below).
+      RERANK_BASE_URL: http://reranker:80
       REDIS_URL: redis://redis:6379/0
       MINIO_ENDPOINT: minio:9000
       OBSERVABILITY_METRICS_ENABLED: ${OBSERVABILITY_METRICS_ENABLED:-true}
@@ -101,6 +103,29 @@ services:
       retries: 40
       start_period: 60s
 
+  # Self-hosted cross-encoder reranker (RERANK_PROVIDER=local): BAAI/bge-reranker-v2-m3 on
+  # the same text-embeddings-inference image. Opt-in, because it adds ~3 GB of RAM on top of
+  # the embeddings service:  docker compose --profile reranker up -d reranker
+  reranker:
+    image: ghcr.io/huggingface/text-embeddings-inference:cpu-1.8
+    container_name: ai20k_reranker
+    profiles: ["reranker"]
+    # A rerank request carries every over-fetched candidate (top_k x 4), so the client batch
+    # limit must be above that; --auto-truncate keeps a long chunk from failing the batch.
+    command:
+      ["--model-id", "BAAI/bge-reranker-v2-m3", "--port", "80", "--max-batch-tokens", "8192", "--max-client-batch-size", "64", "--auto-truncate"]
+    ports:
+      - "8082:80"
+    volumes:
+      - reranker_data:/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:80/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 40
+      start_period: 60s
+
   redis:
     image: redis:7-alpine
     container_name: ai20k_redis
@@ -141,3 +166,4 @@ volumes:
   minio_data:
   redis_data:
   embeddings_data:
+  reranker_data:

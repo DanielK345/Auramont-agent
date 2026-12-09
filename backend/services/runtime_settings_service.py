@@ -221,9 +221,19 @@ GROUPS: tuple[GroupSpec, ...] = (
     GroupSpec(
         "rerank",
         "Rerank",
-        "Sắp xếp lại kết quả tìm được bằng Cohere Rerank. Bật mà thiếu khóa API thì bị bỏ qua.",
+        "Sắp xếp lại kết quả tìm được. Cohere cần khóa API, local dùng máy chủ bge-reranker-v2-m3 "
+        "(docker compose --profile reranker). Bật mà thiếu khóa Cohere thì bị bỏ qua.",
         (
             FieldSpec("rerank_enabled", "Bật rerank", "bool"),
+            FieldSpec(
+                "rerank_provider",
+                "Nguồn rerank",
+                "select",
+                "cohere: dịch vụ Cohere - local: máy chủ bge-reranker-v2-m3 tự chạy.",
+                options=("cohere", "local"),
+            ),
+            FieldSpec("rerank_base_url", "Địa chỉ máy chủ local", "text", "Ví dụ http://reranker:80."),
+            FieldSpec("rerank_local_timeout_seconds", "Timeout local (giây)", "float", min=0.5, max=60),
             FieldSpec("cohere_api_key", "Cohere API key", "secret"),
             FieldSpec("cohere_rerank_model", "Model rerank", "text"),
             FieldSpec("cohere_rerank_timeout_seconds", "Timeout (giây)", "float", min=0.1, max=30),

@@ -29,6 +29,8 @@ from backend.core.cohere_client import rerank as cohere_rerank
 from backend.core.config import settings
 from backend.core.embeddings import EmbeddingError, embed_query
 from backend.core.enums import DocumentCategory, DocumentReviewStatus, DocumentVisibility
+from backend.core.local_reranker import LocalRerankError
+from backend.core.local_reranker import rerank as local_rerank
 from backend.core.qdrant_client import collection_exists_cached, get_qdrant_client
 from backend.core.sparse_embedding import SparseEmbeddingError, embed_query_sparse
 from backend.services.documents.vector_store_service import DENSE_VECTOR, SPARSE_VECTOR
@@ -312,20 +314,24 @@ def _identifiers(text: str) -> set[str]:
 
 
 def rerank_is_misconfigured() -> bool:
-    """True when reranking is switched on but cannot run because the Cohere key is empty."""
-    return settings.rerank_enabled and not settings.cohere_api_key
+    """True when reranking is switched on with the Cohere provider but no Cohere key.
+
+    The local provider needs no key; whether its server is reachable only shows at call
+    time, where a failure is traced as `degraded`.
+    """
+    return settings.rerank_enabled and settings.rerank_provider == "cohere" and not settings.cohere_api_key
 
 
 def warn_if_rerank_misconfigured() -> None:
-    """Startup warning for `RERANK_ENABLED=true` without `COHERE_API_KEY`.
+    """Startup warning for `RERANK_ENABLED=true` with `RERANK_PROVIDER=cohere` and no key.
 
     Without it the flag is silently inert: every query falls back to the local heuristic
     and nothing in the logs says the operator's setting is not in effect.
     """
     if rerank_is_misconfigured():
         logger.warning(
-            "RERANK_ENABLED is true but COHERE_API_KEY is empty; reranking is inactive and "
-            "retrieval falls back to the local heuristic ranker.",
+            "RERANK_ENABLED is true with RERANK_PROVIDER=cohere but COHERE_API_KEY is empty; "
+            "reranking is inactive and retrieval falls back to the local heuristic ranker.",
             extra={"event": "retrieval.rerank.misconfigured"},
         )
 
@@ -335,14 +341,15 @@ def _rerank(query: str, hits: list[dict], fused: bool = False, top_k: int | None
 
     The cross-encoder scores query+passage jointly, so it replaces both the RRF pass-
     through and the identifier heuristic below when available — it is strictly more
-    accurate than either. `_rerank_cohere` returns None on any failure (network error,
+    accurate than either. `_rerank_with_provider` returns None on any failure (network error,
     empty response), and this function falls back to the previous behaviour rather than
     letting a Cohere outage take retrieval down with it.
 
     Three things leave the trace's `rerank` step marked differently:
     - `skipped=True`: no more candidates than `top_k`, so the cross-encoder could only
       reorder what is selected anyway — not worth a paid, latency-adding API call;
-    - `degraded=True`: rerank is enabled but did not run (missing key or Cohere failure);
+    - `degraded=True`: rerank is enabled but did not run (missing Cohere key, or the
+      provider - Cohere or the local server - failed);
     - neither: rerank is simply off.
     """
     if not settings.rerank_enabled:
@@ -360,7 +367,8 @@ def _rerank(query: str, hits: list[dict], fused: bool = False, top_k: int | None
         )
         return _rerank_heuristic(query, hits, fused=fused)
 
-    if not settings.cohere_api_key:
+    provider = settings.rerank_provider
+    if rerank_is_misconfigured():
         tracing.step(
             "rerank",
             ranker="heuristic",
@@ -370,34 +378,38 @@ def _rerank(query: str, hits: list[dict], fused: bool = False, top_k: int | None
         )
         return _rerank_heuristic(query, hits, fused=fused)
 
-    reranked = _rerank_cohere(query, hits)
+    reranked = _rerank_with_provider(query, hits)
     if reranked is not None:
-        tracing.step("rerank", ranker="cohere", candidate_count=len(hits))
+        tracing.step("rerank", ranker=provider, candidate_count=len(hits))
         return reranked
 
-    tracing.step("rerank", ranker="heuristic", candidate_count=len(hits), degraded=True, reason="cohere_failed")
+    tracing.step("rerank", ranker="heuristic", candidate_count=len(hits), degraded=True, reason=f"{provider}_failed")
     return _rerank_heuristic(query, hits, fused=fused)
 
 
-def _rerank_cohere(query: str, hits: list[dict]) -> list[dict] | None:
-    """Score every candidate with Cohere Rerank v3.5; None means "fall back"."""
+def _rerank_with_provider(query: str, hits: list[dict]) -> list[dict] | None:
+    """Score every candidate with the configured cross-encoder; None means "fall back"."""
     if not hits:
         return hits
 
+    provider = settings.rerank_provider
+    contents = [hit["content"] for hit in hits]
     try:
-        scored = cohere_rerank(query, [hit["content"] for hit in hits])
-    except CohereRerankError:
+        scored = local_rerank(query, contents) if provider == "local" else cohere_rerank(query, contents)
+    except (CohereRerankError, LocalRerankError):
         logger.warning(
-            "Cohere rerank failed; falling back to the identifier heuristic.",
+            "Rerank (%s) failed; falling back to the identifier heuristic.",
+            provider,
             exc_info=True,
-            extra={"event": "retrieval.rerank.failed", "candidate_count": len(hits)},
+            extra={"event": "retrieval.rerank.failed", "provider": provider, "candidate_count": len(hits)},
         )
         return None
 
     if not _valid_rerank_results(scored, candidate_count=len(hits)):
         logger.warning(
-            "Cohere returned invalid rerank indexes; falling back to the identifier heuristic.",
-            extra={"event": "retrieval.rerank.invalid", "candidate_count": len(hits)},
+            "Rerank (%s) returned invalid indexes; falling back to the identifier heuristic.",
+            provider,
+            extra={"event": "retrieval.rerank.invalid", "provider": provider, "candidate_count": len(hits)},
         )
         return None
 
