@@ -282,7 +282,7 @@ def retrieve(
 
     hits = _points_to_hits(response.points, fused=fused, bm25_only=query_vector is None)
 
-    ranked = _rerank(query, hits, fused=fused)
+    ranked = _rerank(query, hits, fused=fused, top_k=top_k)
     return _select_context(focus_query or query, ranked, top_k=top_k)
 
 
@@ -311,25 +311,71 @@ def _identifiers(text: str) -> set[str]:
     return {token.lower() for token in _TOKEN_PATTERN.findall(text) if any(c.isdigit() for c in token)}
 
 
-def _rerank(query: str, hits: list[dict], fused: bool = False) -> list[dict]:
+def rerank_is_misconfigured() -> bool:
+    """True when reranking is switched on but cannot run because the Cohere key is empty."""
+    return settings.rerank_enabled and not settings.cohere_api_key
+
+
+def warn_if_rerank_misconfigured() -> None:
+    """Startup warning for `RERANK_ENABLED=true` without `COHERE_API_KEY`.
+
+    Without it the flag is silently inert: every query falls back to the local heuristic
+    and nothing in the logs says the operator's setting is not in effect.
+    """
+    if rerank_is_misconfigured():
+        logger.warning(
+            "RERANK_ENABLED is true but COHERE_API_KEY is empty; reranking is inactive and "
+            "retrieval falls back to the local heuristic ranker.",
+            extra={"event": "retrieval.rerank.misconfigured"},
+        )
+
+
+def _rerank(query: str, hits: list[dict], fused: bool = False, top_k: int | None = None) -> list[dict]:
     """Re-order candidates, preferring the Cohere cross-encoder when it is enabled.
 
     The cross-encoder scores query+passage jointly, so it replaces both the RRF pass-
     through and the identifier heuristic below when available — it is strictly more
-    accurate than either. `_rerank_cohere` returns None on any failure (missing key,
-    network error, empty response), and this function falls back to the previous
-    behaviour rather than letting a Cohere outage take retrieval down with it.
-    """
-    if settings.rerank_enabled and settings.cohere_api_key:
-        reranked = _rerank_cohere(query, hits)
-        if reranked is not None:
-            tracing.step("rerank", ranker="cohere", candidate_count=len(hits))
-            return reranked
+    accurate than either. `_rerank_cohere` returns None on any failure (network error,
+    empty response), and this function falls back to the previous behaviour rather than
+    letting a Cohere outage take retrieval down with it.
 
-        tracing.step("rerank", ranker="heuristic", candidate_count=len(hits), degraded=True)
+    Three things leave the trace's `rerank` step marked differently:
+    - `skipped=True`: no more candidates than `top_k`, so the cross-encoder could only
+      reorder what is selected anyway — not worth a paid, latency-adding API call;
+    - `degraded=True`: rerank is enabled but did not run (missing key or Cohere failure);
+    - neither: rerank is simply off.
+    """
+    if not settings.rerank_enabled:
+        tracing.step("rerank", ranker="heuristic", candidate_count=len(hits), degraded=False)
         return _rerank_heuristic(query, hits, fused=fused)
 
-    tracing.step("rerank", ranker="heuristic", candidate_count=len(hits), degraded=False)
+    if top_k is not None and len(hits) <= top_k:
+        tracing.step(
+            "rerank",
+            ranker="heuristic",
+            candidate_count=len(hits),
+            degraded=False,
+            skipped=True,
+            reason="candidates_within_top_k",
+        )
+        return _rerank_heuristic(query, hits, fused=fused)
+
+    if not settings.cohere_api_key:
+        tracing.step(
+            "rerank",
+            ranker="heuristic",
+            candidate_count=len(hits),
+            degraded=True,
+            reason="cohere_api_key_missing",
+        )
+        return _rerank_heuristic(query, hits, fused=fused)
+
+    reranked = _rerank_cohere(query, hits)
+    if reranked is not None:
+        tracing.step("rerank", ranker="cohere", candidate_count=len(hits))
+        return reranked
+
+    tracing.step("rerank", ranker="heuristic", candidate_count=len(hits), degraded=True, reason="cohere_failed")
     return _rerank_heuristic(query, hits, fused=fused)
 
 

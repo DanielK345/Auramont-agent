@@ -366,25 +366,31 @@ def test_cohere_rerank_reorders_over_vector_score(cohere_rerank, qdrant):
         _point("Giá căn 2PN là 3.6 tỷ.", score=0.60, document_id=2),
     ]
 
-    result = rag_service.retrieve("Giá căn 2PN?", DocumentVisibility.INTERNAL)
+    result = rag_service.retrieve("Giá căn 2PN?", DocumentVisibility.INTERNAL, top_k=1)
 
-    assert [hit["document_id"] for hit in result] == [2, 1]
+    assert [hit["document_id"] for hit in result] == [2]
 
 
 def test_cohere_rerank_receives_query_and_contents(cohere_rerank, qdrant):
-    qdrant.points = [_point("Giá căn 2PN là 3.6 tỷ.", score=0.60, document_id=2)]
+    qdrant.points = [
+        _point("Giá căn 2PN là 3.6 tỷ.", score=0.60, document_id=2),
+        _point("Tiện ích nội khu.", score=0.50, document_id=3),
+    ]
 
-    rag_service.retrieve("Giá căn 2PN?", DocumentVisibility.INTERNAL)
+    rag_service.retrieve("Giá căn 2PN?", DocumentVisibility.INTERNAL, top_k=1)
 
     assert cohere_rerank[0]["query"] == "Giá căn 2PN?"
-    assert cohere_rerank[0]["documents"] == ["Giá căn 2PN là 3.6 tỷ."]
+    assert cohere_rerank[0]["documents"] == ["Giá căn 2PN là 3.6 tỷ.", "Tiện ích nội khu."]
 
 
 def test_cohere_rerank_score_replaces_vector_score(cohere_rerank, qdrant):
     """The returned score is the cross-encoder's relevance, not a rescaled cosine."""
-    qdrant.points = [_point("Giá căn 2PN là 3.6 tỷ.", score=0.60, document_id=2)]
+    qdrant.points = [
+        _point("Giá căn 2PN là 3.6 tỷ.", score=0.60, document_id=2),
+        _point("Tiện ích nội khu.", score=0.50, document_id=3),
+    ]
 
-    result = rag_service.retrieve("Giá căn 2PN?", DocumentVisibility.INTERNAL)
+    result = rag_service.retrieve("Giá căn 2PN?", DocumentVisibility.INTERNAL, top_k=1)
 
     assert result[0]["score"] == 1.0
 
@@ -402,7 +408,7 @@ def test_cohere_failure_falls_back_to_heuristic(qdrant, monkeypatch):
         _point("Căn 2PN giá 3.6 tỷ.", score=0.86, document_id=2),
     ]
 
-    result = rag_service.retrieve("Giá căn 2PN?", DocumentVisibility.INTERNAL)
+    result = rag_service.retrieve("Giá căn 2PN?", DocumentVisibility.INTERNAL, top_k=1)
 
     assert result[0]["document_id"] == 2
 
@@ -428,9 +434,12 @@ def test_rerank_enabled_without_api_key_uses_local_ranker(qdrant, monkeypatch):
     monkeypatch.setattr(settings, "cohere_api_key", "")
     called = []
     monkeypatch.setattr(rag_service, "cohere_rerank", lambda *_a, **_kw: called.append(True) or [])
-    qdrant.points = [_point("Căn 2PN giá 3.6 tỷ.", score=0.60, document_id=2)]
+    qdrant.points = [
+        _point("Căn 3PN diện tích lớn, giá 5.2 tỷ.", score=0.90, document_id=1),
+        _point("Căn 2PN giá 3.6 tỷ.", score=0.86, document_id=2),
+    ]
 
-    result = rag_service.retrieve("Giá căn 2PN?", DocumentVisibility.INTERNAL)
+    result = rag_service.retrieve("Giá căn 2PN?", DocumentVisibility.INTERNAL, top_k=1)
 
     assert called == []
     assert [hit["document_id"] for hit in result] == [2]
@@ -834,3 +843,112 @@ def test_live_hybrid_still_enforces_rbac(live_hybrid_qdrant, monkeypatch):
     monkeypatch.setattr(settings, "rerank_enabled", False)
 
     assert rag_service.retrieve("Căn OP3-CT1-0504 còn không?", DocumentVisibility.PUBLIC) == []
+
+
+@pytest.fixture
+def rerank_trace(monkeypatch):
+    """Ghi lại các bước trace `rerank` để test soi lý do và cờ degraded."""
+    steps = []
+    monkeypatch.setattr(rag_service.tracing, "step", lambda name, **fields: steps.append((name, fields)))
+    return lambda: [fields for name, fields in steps if name == "rerank"]
+
+
+def _two_points():
+    return [
+        _point("Căn 3PN diện tích lớn, giá 5.2 tỷ.", score=0.90, document_id=1),
+        _point("Căn 2PN giá 3.6 tỷ.", score=0.86, document_id=2),
+    ]
+
+
+def test_rerank_enabled_without_api_key_marks_trace_degraded(qdrant, monkeypatch, rerank_trace):
+    """Cờ bật mà thiếu key: không được im lặng — trace phải ghi degraded và lý do."""
+    monkeypatch.setattr(settings, "rerank_enabled", True)
+    monkeypatch.setattr(settings, "cohere_api_key", "")
+    qdrant.points = _two_points()
+
+    rag_service.retrieve("Giá căn 2PN?", DocumentVisibility.INTERNAL, top_k=1)
+
+    (step,) = rerank_trace()
+    assert step["ranker"] == "heuristic"
+    assert step["degraded"] is True
+    assert step["reason"] == "cohere_api_key_missing"
+
+
+def test_rerank_disabled_trace_is_not_degraded(qdrant, rerank_trace):
+    qdrant.points = _two_points()
+
+    rag_service.retrieve("Giá căn 2PN?", DocumentVisibility.INTERNAL, top_k=1)
+
+    (step,) = rerank_trace()
+    assert step["degraded"] is False
+    assert "reason" not in step
+
+
+def test_cohere_failure_marks_trace_degraded(qdrant, monkeypatch, rerank_trace):
+    monkeypatch.setattr(settings, "rerank_enabled", True)
+    monkeypatch.setattr(settings, "cohere_api_key", "test-key")
+
+    def _boom(query, documents, *, top_n=None):
+        raise CohereRerankError("Cohere down")
+
+    monkeypatch.setattr(rag_service, "cohere_rerank", _boom)
+    qdrant.points = _two_points()
+
+    rag_service.retrieve("Giá căn 2PN?", DocumentVisibility.INTERNAL, top_k=1)
+
+    (step,) = rerank_trace()
+    assert step["degraded"] is True
+    assert step["reason"] == "cohere_failed"
+
+
+def test_rerank_skipped_when_candidates_fit_in_top_k(cohere_rerank, qdrant, rerank_trace):
+    """Ít ứng viên hơn top_k thì rerank không đổi được tập chọn: bỏ qua, khỏi gọi API."""
+    qdrant.points = _two_points()
+
+    result = rag_service.retrieve("Giá căn 2PN?", DocumentVisibility.INTERNAL, top_k=5)
+
+    assert cohere_rerank == []
+    assert sorted(hit["document_id"] for hit in result) == [1, 2]
+    (step,) = rerank_trace()
+    assert step["skipped"] is True
+    assert step["reason"] == "candidates_within_top_k"
+    assert step["degraded"] is False
+
+
+def test_rerank_skip_boundary_candidates_equal_top_k(cohere_rerank, qdrant):
+    qdrant.points = _two_points()
+
+    rag_service.retrieve("Giá căn 2PN?", DocumentVisibility.INTERNAL, top_k=2)
+
+    assert cohere_rerank == []
+
+
+def test_rerank_runs_when_candidates_exceed_top_k(cohere_rerank, qdrant, rerank_trace):
+    qdrant.points = _two_points()
+
+    rag_service.retrieve("Giá căn 2PN?", DocumentVisibility.INTERNAL, top_k=1)
+
+    assert len(cohere_rerank) == 1
+    (step,) = rerank_trace()
+    assert step["ranker"] == "cohere"
+
+
+def test_startup_warns_when_rerank_enabled_without_key(monkeypatch, caplog):
+    monkeypatch.setattr(settings, "rerank_enabled", True)
+    monkeypatch.setattr(settings, "cohere_api_key", "")
+
+    with caplog.at_level("WARNING"):
+        rag_service.warn_if_rerank_misconfigured()
+
+    assert any(r.__dict__.get("event") == "retrieval.rerank.misconfigured" for r in caplog.records)
+
+
+@pytest.mark.parametrize(("enabled", "key"), [(False, ""), (False, "k"), (True, "k")])
+def test_startup_silent_when_rerank_config_is_consistent(monkeypatch, caplog, enabled, key):
+    monkeypatch.setattr(settings, "rerank_enabled", enabled)
+    monkeypatch.setattr(settings, "cohere_api_key", key)
+
+    with caplog.at_level("WARNING"):
+        rag_service.warn_if_rerank_misconfigured()
+
+    assert not [r for r in caplog.records if r.__dict__.get("event") == "retrieval.rerank.misconfigured"]

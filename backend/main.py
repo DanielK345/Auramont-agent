@@ -61,6 +61,7 @@ from backend.routers import (
     sale_live,
     users,
 )
+from backend.services.chat.rag_service import warn_if_rerank_misconfigured
 
 
 def _warm_sparse_model() -> None:
@@ -95,6 +96,7 @@ async def lifespan(app: FastAPI):
     seed_projects()
     load_demo_data()
     _load_saved_settings()
+    warn_if_rerank_misconfigured()
     if settings.hybrid_search_enabled:
         threading.Thread(target=_warm_sparse_model, name="bm25-warmup", daemon=True).start()
     yield
