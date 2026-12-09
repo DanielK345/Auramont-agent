@@ -22,10 +22,15 @@ services:
       # Retrieval flags are declared here, not left to the code defaults, so a deploy states
       # what it runs. Keep RERANK_ENABLED=true only together with COHERE_API_KEY; without the
       # key the app logs a warning at startup and traces every query as degraded.
+      # Cohere is kept on purpose (docs/EVAL.md): it lifts recall@5 from 0.92 to 1.00 for
+      # ~0.7 s per question, although MRR does not rise. The local reranker is off: on CPU it
+      # took p95 53 s per question.
       - key: HYBRID_SEARCH_ENABLED
         value: "true"
       - key: RERANK_ENABLED
         value: "true"
+      - key: RERANK_PROVIDER
+        value: cohere
       - key: DATABASE_URL
         sync: false
       - key: REDIS_URL

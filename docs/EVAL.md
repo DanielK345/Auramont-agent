@@ -201,7 +201,12 @@ Diễn giải:
 
 - Hybrid nên luôn bật: có lợi rõ, gần như không tốn độ trễ.
 - Rerank bằng model local trên CPU không dùng được trong luồng chat.
-- Cohere là lựa chọn duy nhất khả thi về độ trễ nhưng bằng chứng chưa rõ ràng: lợi ở recall, thiệt ở thứ hạng. Theo quy tắc ở trên thì không giữ. Nếu giữ vì recall (đưa đúng đoạn vào ngữ cảnh quan trọng hơn thứ hạng của nó), hãy ghi nhận đó là quyết định có chủ đích. `render.yaml` hiện đặt `RERANK_ENABLED=true`.
+- Cohere là lựa chọn duy nhất khả thi về độ trễ nhưng bằng chứng chưa rõ ràng: lợi ở recall, thiệt ở thứ hạng. Theo quy tắc ở trên thì không đạt.
+
+### Quyết định
+
+- **Giữ rerank Cohere** (`RERANK_ENABLED=true`, `RERANK_PROVIDER=cohere` trong `render.yaml`). Đây là quyết định có chủ đích, trái với phán quyết DROP của quy tắc: đưa đúng đoạn vào ngữ cảnh (recall@5 từ 0,92 lên 1,00) được ưu tiên hơn thứ hạng của đoạn đó, với cái giá khoảng 0,7 giây mỗi câu, nằm trong ngân sách. Nên đo lại khi có thêm tài liệu thật, vì chênh lệch MRR hiện chỉ là hai ba câu.
+- **Tắt reranker local.** Container `reranker` không chạy và không nằm trong luồng chat, `RERANK_PROVIDER` mặc định là `cohere`. Mã provider `local` được giữ lại để dùng khi có GPU hoặc khi đã giảm số ứng viên và độ dài đoạn, nhưng phải được đo lại bằng `scripts/eval_retrieval.py` trước khi bật.
 
 ## Hạn chế
 
