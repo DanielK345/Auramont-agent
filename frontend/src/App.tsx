@@ -37,6 +37,7 @@ const EvalTab = lazyPage(() => import("./routes/admin/EvalTab"), "EvalTab");
 const ConflictsTab = lazyPage(() => import("./routes/admin/ConflictsTab"), "ConflictsTab");
 const BillingRequestsTab = lazyPage(() => import("./routes/admin/BillingRequestsTab"), "BillingRequestsTab");
 const SalesManagementPage = lazyPage(() => import("./routes/admin/SalesManagementPage"), "SalesManagementPage");
+const ConfigPage = lazyPage(() => import("./routes/admin/ConfigPage"), "ConfigPage");
 const ObservabilityPage = lazyPage(() => import("./routes/admin/ObservabilityPage"), "ObservabilityPage");
 const NewsWorkspacePage = lazyPage(() => import("./routes/NewsWorkspacePage"), "NewsWorkspacePage");
 
@@ -158,6 +159,14 @@ function AppShell() {
             element={
               <ProtectedRoute allowedRole="admin">
                 <SalesManagementPage />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/config"
+            element={
+              <ProtectedRoute allowedRole="admin">
+                <ConfigPage />
               </ProtectedRoute>
             }
           />

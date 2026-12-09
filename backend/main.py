@@ -15,12 +15,13 @@ from backend.core.bootstrap_data import load_demo_data
 from backend.core.config import get_settings
 from backend.core.health import check_readiness
 from backend.core.logging_config import setup_logging
+from backend.core.mysql_client import SessionLocal
 from backend.core.seed import seed_projects, seed_users
 from backend.core.sparse_embedding import SparseEmbeddingError, embed_query_sparse
 from backend.middleware.logging import RequestContextMiddleware
 from backend.middleware.metrics import PrometheusMiddleware
-from backend.models import billing as billing_models  # noqa: F401
 from backend.models import (  # noqa: F401
+    app_setting,
     chat_session,
     conflict_flag,
     customer_conversation_summary,
@@ -34,9 +35,11 @@ from backend.models import (  # noqa: F401
     project,
     user,
 )
+from backend.models import billing as billing_models  # noqa: F401
 from backend.models import feedback as feedback_model  # noqa: F401
 from backend.routers import (
     admin_billing,
+    admin_config,
     admin_conflicts,
     admin_eval,
     admin_observability,
@@ -71,6 +74,14 @@ def _warm_sparse_model() -> None:
         embed_query_sparse("khởi động")
 
 
+def _load_saved_settings() -> None:
+    """Apply Admin-saved overrides (app_settings) on top of the environment."""
+    from backend.services.runtime_settings_service import load_overrides
+
+    with SessionLocal() as db:
+        load_overrides(db)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings = get_settings()
@@ -83,6 +94,7 @@ async def lifespan(app: FastAPI):
     seed_users()
     seed_projects()
     load_demo_data()
+    _load_saved_settings()
     if settings.hybrid_search_enabled:
         threading.Thread(target=_warm_sparse_model, name="bm25-warmup", daemon=True).start()
     yield
@@ -126,6 +138,7 @@ app.include_router(admin_stats.router, prefix="/api/v1")
 app.include_router(admin_sales.router, prefix="/api/v1")
 app.include_router(admin_observability.router, prefix="/api/v1")
 app.include_router(admin_settings.router, prefix="/api/v1")
+app.include_router(admin_config.router, prefix="/api/v1")
 app.include_router(news.router, prefix="/api/v1")
 app.include_router(billing.router, prefix="/api/v1")
 app.include_router(admin_billing.router, prefix="/api/v1")

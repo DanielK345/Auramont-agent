@@ -224,3 +224,13 @@ Business audit events go to the `salesmate.audit` logger, pinned at INFO — set
 | Sales policy PDFs | `market-files.vinhomes.vn` — Google search: `site:vinhomes.vn "chính sách bán hàng" filetype:pdf` |
 | Floor plans & amenities images | `rever.vn`, `batdongsan.com.vn` or the project's official website |
 | Inventory API | Mock API — `mockapi.io` (see "Mock inventory API" above) |
+
+## Admin configuration page
+
+Admins can edit a curated subset of settings at **Cấu hình** (`/config`, API `GET/PUT /api/v1/admin/config`): LLM keys and models, embedding, document security, hybrid search, rerank, context selection, customer-chat limits and the inventory API. The editable list lives in `GROUPS` in `backend/services/runtime_settings_service.py`; the page is rendered from what the API returns, so adding a setting there is enough.
+
+- **Storage and precedence.** Saved values go to the `app_settings` table (migration `c3d4e5f6a7b9`), are applied to the running process immediately and re-applied at startup, and **win over environment variables**. "Về giá trị môi trường" (API `reset`) deletes the override. `.env` is never written.
+- **Secrets** are encrypted at rest with a key derived from `SECRET_KEY` (rotating `SECRET_KEY` makes saved keys unreadable; they are skipped with a warning) and never returned: the API reports only whether one is set and its last four characters. A blank secret keeps the stored one; `clear` blanks it.
+- **Safety checks.** Changing embedding provider/model/dimensions against a Qdrant collection that already holds vectors is rejected until a new `QDRANT_COLLECTION` is given, as is enabling hybrid search on a collection without BM25 vectors. The semantic cache is cleared when the embedding identity changes. Re-index documents afterwards.
+- **Not editable here**: database URL, `SECRET_KEY`, MinIO and Qdrant connection settings - a wrong value would lock out the console used to fix it.
+- **One process.** The app runs a single uvicorn worker; with several, the others would need a restart to see a change.

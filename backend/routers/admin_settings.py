@@ -41,7 +41,7 @@ def update_settings_values(payload: SettingsUpdateRequest) -> SettingsResponse:
     raise HTTPException(
         status_code=status.HTTP_501_NOT_IMPLEMENTED,
         detail=(
-            "Ngưỡng Verifier hiện được cấu hình qua biến môi trường VERIFIER_THRESHOLD_SALE "
-            "và chỉ đổi được khi khởi động lại dịch vụ."
+            "Endpoint này không còn được dùng. Hãy chỉnh ngưỡng Verifier ở trang Cấu hình "
+            "(PUT /admin/config, mục Chat khách hàng)."
         ),
     )

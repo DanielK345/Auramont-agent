@@ -25,6 +25,7 @@ import {
   MenuIcon,
   MoonIcon,
   PlusIcon,
+  SettingsIcon,
   ShieldCheckIcon,
   SunIcon,
   UsersIcon,
@@ -44,6 +45,8 @@ interface AdminNavEntry {
   end?: boolean;
   /** Desktop dropdown this entry lives under; ungrouped entries sit directly in the bar. */
   group?: string;
+  /** Ungrouped entry shown after the dropdown groups instead of before them. */
+  trailing?: boolean;
 }
 
 // ADMIN manages the document store and AI quality monitoring; no separate inventory menu.
@@ -58,6 +61,7 @@ const ADMIN_NAV: AdminNavEntry[] = [
   { to: "/conflicts", label: "Cảnh báo mâu thuẫn", icon: AlertIcon, roles: ["admin"], group: "Tri thức" },
   { to: "/observability", label: "Giám sát hệ thống", icon: ActivityIcon, roles: ["admin"], group: "Chất lượng AI" },
   { to: "/eval", label: "Chất lượng trả lời", icon: ChartIcon, roles: ["admin"], group: "Chất lượng AI" },
+  { to: "/config", label: "Cấu hình", icon: SettingsIcon, roles: ["admin"], trailing: true },
 ];
 const ADMIN_GROUPS = [...new Set(ADMIN_NAV.flatMap((entry) => (entry.group ? [entry.group] : [])))];
 
@@ -347,7 +351,7 @@ export function TopNavbar() {
         )}
 
         {role === "admin" &&
-          ADMIN_NAV.filter((item) => !item.group).map((item) => (
+          ADMIN_NAV.filter((item) => !item.group && !item.trailing).map((item) => (
             <NavLink
               key={item.to}
               to={item.to}
@@ -395,6 +399,18 @@ export function TopNavbar() {
               </div>
             );
           })}
+
+        {role === "admin" &&
+          ADMIN_NAV.filter((item) => item.trailing).map((item) => (
+            <NavLink
+              key={item.to}
+              to={item.to}
+              className={({ isActive }) => `topnav-link ${isActive ? "topnav-link--active" : ""}`}
+            >
+              <item.icon size={16} />
+              {item.label}
+            </NavLink>
+          ))}
       </nav>
 
       <div className="topnav-right">

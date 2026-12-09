@@ -16,6 +16,7 @@ from sqlalchemy import create_engine, inspect
 
 from backend.core.mysql_client import Base
 from backend.models import (  # noqa: F401  (đăng ký bảng vào Base.metadata)
+    app_setting,
     audit_log,
     chat_session,
     conflict_flag,
@@ -49,6 +50,7 @@ EXPECTED_TABLES = {
     "llm_usage_events",
     "customer_conversation_summaries",
     "news_articles",
+    "app_settings",
 }
 
 
