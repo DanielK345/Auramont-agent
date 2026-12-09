@@ -1,26 +1,34 @@
-"""Alembic env — chạy migration bằng driver SYNC (psycopg2 cho Postgres/Supabase,
-sqlite3 cho local dev) dù app runtime dùng async engine (`src/backend/db/base.py`).
-Đây là pattern chuẩn — Alembic tự nó chạy sync, và migration/DDL không nên chạy qua
-Supabase Transaction Pooler (xem docs/database_supabase.md), nên tách hẳn khỏi engine
-async của app.
+"""Alembic environment.
+
+Lấy connection string và metadata trực tiếp từ app, để migration không bao giờ
+lệch với `backend/core/config.py` hay danh sách model đang dùng.
 """
 
-from __future__ import annotations
-
-import sys
 from logging.config import fileConfig
-from pathlib import Path
 
 from alembic import context
 from sqlalchemy import engine_from_config, pool
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
-if str(PROJECT_ROOT) not in sys.path:
-    sys.path.insert(0, str(PROJECT_ROOT))
+from backend.core.config import get_settings
+from backend.core.mysql_client import Base
 
-from src.backend.config import get_settings  # noqa: E402
-from src.backend.db.base import to_sync_url  # noqa: E402
-from src.backend.db.models import Base  # noqa: E402  (import để đăng ký hết model vào Base.metadata)
+from backend.models import (  # noqa: F401
+    audit_log,
+    billing,
+    chat_session,
+    conflict_flag,
+    customer_conversation_summary,
+    document,
+    document_relation,
+    feedback,
+    hitl_log,
+    lead,
+    message,
+    news_article,
+    observability,
+    project,
+    user,
+)
 
 config = context.config
 
@@ -30,28 +38,44 @@ if config.config_file_name is not None:
 target_metadata = Base.metadata
 
 
-def _sync_database_url() -> str:
+def get_url() -> str:
+    override = config.get_main_option("sqlalchemy.url")
+    if override:
+        return override
+
     settings = get_settings()
-    raw = settings.database_url_migrations or settings.database_url
-    return to_sync_url(raw)
+    return settings.database_url or "sqlite:///./data/app.db"
 
 
 def run_migrations_offline() -> None:
-    url = _sync_database_url()
+    """Sinh SQL ra stdout mà không cần kết nối DB (`alembic upgrade --sql`)."""
     context.configure(
-        url=url, target_metadata=target_metadata, literal_binds=True, dialect_opts={"paramstyle": "named"}
+        url=get_url(),
+        target_metadata=target_metadata,
+        literal_binds=True,
+        dialect_opts={"paramstyle": "named"},
+        compare_type=True,
     )
+
     with context.begin_transaction():
         context.run_migrations()
 
 
 def run_migrations_online() -> None:
-    configuration = config.get_section(config.config_ini_section) or {}
-    configuration["sqlalchemy.url"] = _sync_database_url()
+    """Chạy migration trực tiếp trên DB."""
+    configuration = config.get_section(config.config_ini_section, {})
+    configuration["sqlalchemy.url"] = get_url()
+
     connectable = engine_from_config(configuration, prefix="sqlalchemy.", poolclass=pool.NullPool)
 
     with connectable.connect() as connection:
-        context.configure(connection=connection, target_metadata=target_metadata)
+        context.configure(
+            connection=connection,
+            target_metadata=target_metadata,
+            compare_type=True,
+            render_as_batch=connection.dialect.name == "sqlite",
+        )
+
         with context.begin_transaction():
             context.run_migrations()
 

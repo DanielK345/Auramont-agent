@@ -1,0 +1,250 @@
+{
+  "count": 35,
+  "documents": [
+    {
+      "file": "public/Vinhomes_Ocean_Park_Gioi_thieu_du_an.docx",
+      "project_id": "vinhomes-ocean-park",
+      "visibility": "public",
+      "kind": "project_overview",
+      "group": "default"
+    },
+    {
+      "file": "internal/Vinhomes_Ocean_Park_Bang_gia_va_chinh_sach_ban_hang.docx",
+      "project_id": "vinhomes-ocean-park",
+      "visibility": "internal",
+      "kind": "price_and_policy",
+      "group": "default"
+    },
+    {
+      "file": "public/The_Beverly_Gioi_thieu_du_an.docx",
+      "project_id": "the-beverly",
+      "visibility": "public",
+      "kind": "project_overview",
+      "group": "default"
+    },
+    {
+      "file": "internal/The_Beverly_Bang_gia_va_chinh_sach_ban_hang.docx",
+      "project_id": "the-beverly",
+      "visibility": "internal",
+      "kind": "price_and_policy",
+      "group": "default"
+    },
+    {
+      "file": "conflict-demo/The_Beverly_Bang_gia_va_chinh_sach_ban_hang_ban_dieu_chinh.docx",
+      "project_id": "the-beverly",
+      "visibility": "internal",
+      "kind": "price_and_policy",
+      "group": "conflict-demo"
+    },
+    {
+      "file": "public/The_London_Gioi_thieu_du_an.docx",
+      "project_id": "the-london",
+      "visibility": "public",
+      "kind": "project_overview",
+      "group": "default"
+    },
+    {
+      "file": "internal/The_London_Bang_gia_va_chinh_sach_ban_hang.docx",
+      "project_id": "the-london",
+      "visibility": "internal",
+      "kind": "price_and_policy",
+      "group": "default"
+    },
+    {
+      "file": "public/The_Palma_Gioi_thieu_du_an.docx",
+      "project_id": "the-palma",
+      "visibility": "public",
+      "kind": "project_overview",
+      "group": "default"
+    },
+    {
+      "file": "internal/The_Palma_Bang_gia_va_chinh_sach_ban_hang.docx",
+      "project_id": "the-palma",
+      "visibility": "internal",
+      "kind": "price_and_policy",
+      "group": "default"
+    },
+    {
+      "file": "public/The_Paris_Gioi_thieu_du_an.docx",
+      "project_id": "the-paris",
+      "visibility": "public",
+      "kind": "project_overview",
+      "group": "default"
+    },
+    {
+      "file": "internal/The_Paris_Bang_gia_va_chinh_sach_ban_hang.docx",
+      "project_id": "the-paris",
+      "visibility": "internal",
+      "kind": "price_and_policy",
+      "group": "default"
+    },
+    {
+      "file": "public/The_Pavilion_Gioi_thieu_du_an.docx",
+      "project_id": "the-pavilion",
+      "visibility": "public",
+      "kind": "project_overview",
+      "group": "default"
+    },
+    {
+      "file": "internal/The_Pavilion_Bang_gia_va_chinh_sach_ban_hang.docx",
+      "project_id": "the-pavilion",
+      "visibility": "internal",
+      "kind": "price_and_policy",
+      "group": "default"
+    },
+    {
+      "file": "public/The_Sapphire_Gioi_thieu_du_an.docx",
+      "project_id": "the-sapphire",
+      "visibility": "public",
+      "kind": "project_overview",
+      "group": "default"
+    },
+    {
+      "file": "internal/The_Sapphire_Bang_gia_va_chinh_sach_ban_hang.docx",
+      "project_id": "the-sapphire",
+      "visibility": "internal",
+      "kind": "price_and_policy",
+      "group": "default"
+    },
+    {
+      "file": "public/The_Senique_Hanoi_Gioi_thieu_du_an.docx",
+      "project_id": "the-senique-hanoi",
+      "visibility": "public",
+      "kind": "project_overview",
+      "group": "default"
+    },
+    {
+      "file": "internal/The_Senique_Hanoi_Bang_gia_va_chinh_sach_ban_hang.docx",
+      "project_id": "the-senique-hanoi",
+      "visibility": "internal",
+      "kind": "price_and_policy",
+      "group": "default"
+    },
+    {
+      "file": "public/The_Zenpark_Gioi_thieu_du_an.docx",
+      "project_id": "the-zenpark",
+      "visibility": "public",
+      "kind": "project_overview",
+      "group": "default"
+    },
+    {
+      "file": "internal/The_Zenpark_Bang_gia_va_chinh_sach_ban_hang.docx",
+      "project_id": "the-zenpark",
+      "visibility": "internal",
+      "kind": "price_and_policy",
+      "group": "default"
+    },
+    {
+      "file": "public/The_Zurich_Gioi_thieu_du_an.docx",
+      "project_id": "the-zurich",
+      "visibility": "public",
+      "kind": "project_overview",
+      "group": "default"
+    },
+    {
+      "file": "internal/The_Zurich_Bang_gia_va_chinh_sach_ban_hang.docx",
+      "project_id": "the-zurich",
+      "visibility": "internal",
+      "kind": "price_and_policy",
+      "group": "default"
+    },
+    {
+      "file": "public/Hai_Au_Gioi_thieu_du_an.docx",
+      "project_id": "hai-au",
+      "visibility": "public",
+      "kind": "project_overview",
+      "group": "default"
+    },
+    {
+      "file": "internal/Hai_Au_Bang_gia_va_chinh_sach_ban_hang.docx",
+      "project_id": "hai-au",
+      "visibility": "internal",
+      "kind": "price_and_policy",
+      "group": "default"
+    },
+    {
+      "file": "public/Ngoc_Trai_Gioi_thieu_du_an.docx",
+      "project_id": "ngoc-trai",
+      "visibility": "public",
+      "kind": "project_overview",
+      "group": "default"
+    },
+    {
+      "file": "internal/Ngoc_Trai_Bang_gia_va_chinh_sach_ban_hang.docx",
+      "project_id": "ngoc-trai",
+      "visibility": "internal",
+      "kind": "price_and_policy",
+      "group": "default"
+    },
+    {
+      "file": "public/Sao_Bien_Gioi_thieu_du_an.docx",
+      "project_id": "sao-bien",
+      "visibility": "public",
+      "kind": "project_overview",
+      "group": "default"
+    },
+    {
+      "file": "internal/Sao_Bien_Bang_gia_va_chinh_sach_ban_hang.docx",
+      "project_id": "sao-bien",
+      "visibility": "internal",
+      "kind": "price_and_policy",
+      "group": "default"
+    },
+    {
+      "file": "public/Shop_thuong_mai_BH9B_Gioi_thieu_du_an.docx",
+      "project_id": "shop-thuong-mai-bh9b",
+      "visibility": "public",
+      "kind": "project_overview",
+      "group": "default"
+    },
+    {
+      "file": "internal/Shop_thuong_mai_BH9B_Bang_gia_va_chinh_sach_ban_hang.docx",
+      "project_id": "shop-thuong-mai-bh9b",
+      "visibility": "internal",
+      "kind": "price_and_policy",
+      "group": "default"
+    },
+    {
+      "file": "public/Shop_thuong_mai_HA08_Gioi_thieu_du_an.docx",
+      "project_id": "shop-thuong-mai-ha08",
+      "visibility": "public",
+      "kind": "project_overview",
+      "group": "default"
+    },
+    {
+      "file": "internal/Shop_thuong_mai_HA08_Bang_gia_va_chinh_sach_ban_hang.docx",
+      "project_id": "shop-thuong-mai-ha08",
+      "visibility": "internal",
+      "kind": "price_and_policy",
+      "group": "default"
+    },
+    {
+      "file": "public/Shop_thuong_mai_SB11A_Gioi_thieu_du_an.docx",
+      "project_id": "shop-thuong-mai-sb11a",
+      "visibility": "public",
+      "kind": "project_overview",
+      "group": "default"
+    },
+    {
+      "file": "internal/Shop_thuong_mai_SB11A_Bang_gia_va_chinh_sach_ban_hang.docx",
+      "project_id": "shop-thuong-mai-sb11a",
+      "visibility": "internal",
+      "kind": "price_and_policy",
+      "group": "default"
+    },
+    {
+      "file": "public/Shop_thuong_mai_SH09_Gioi_thieu_du_an.docx",
+      "project_id": "shop-thuong-mai-sh09",
+      "visibility": "public",
+      "kind": "project_overview",
+      "group": "default"
+    },
+    {
+      "file": "internal/Shop_thuong_mai_SH09_Bang_gia_va_chinh_sach_ban_hang.docx",
+      "project_id": "shop-thuong-mai-sh09",
+      "visibility": "internal",
+      "kind": "price_and_policy",
+      "group": "default"
+    }
+  ]
+}

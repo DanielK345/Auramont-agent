@@ -2,81 +2,75 @@ name: CI
 
 on:
   push:
-  pull_request:
     branches: [main, develop]
-  workflow_dispatch:
-
-permissions:
-  contents: read
-
-concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  pull_request:
+    branches: [main]
 
 jobs:
-  backend:
-    runs-on: [cohort3, self-hosted]
+  lint-and-test:
+    runs-on: self-hosted
+
     steps:
       - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v2
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
         with:
-          cache: true
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
+          python-version: "3.11"
+          cache: pip
+
       - name: Install dependencies
-        run: uv sync --python 3.12
-      - name: Ruff
-        run: ruff check src tests scripts eval_cases
-      - name: Compile
-        run: python -m compileall -q src tests scripts eval_cases
-      - name: Migration graph
-        run: python -m alembic heads
+        run: pip install -r requirements.txt
+
+      - name: Lint with ruff
+        run: ruff check backend/ tests/ eval/
+
+      - name: Check formatting
+        run: ruff format --check backend/ tests/ eval/
+
+      - name: Type-check with mypy
+        run: mypy backend/
+
+      - name: Run tests
+        run: pytest tests/ -v --tb=short
         env:
           APP_ENV: test
-          DATABASE_URL: sqlite:///./data/ci.db
-      - name: Tests with coverage
-        run: pytest -q --cov=src --cov-report=term-missing --cov-report=xml:coverage.xml --cov-fail-under=60
+          GEMINI_API_KEY: test-key
+
+      - name: Golden RAG regression gate
+        # Fixed Sale questions (eval/golden_dataset.py) run through the real pipeline with
+        # retrieval/inventory/LLM stubbed at the same boundary as the rest of the suite —
+        # deterministic, no API key needed. Already covered by the step above; run again
+        # standalone so a routing/HITL/citation regression fails CI with its own clearly
+        # named step instead of being buried in the full test log.
+        run: pytest tests/test_services/test_golden_regression.py -v --tb=short
         env:
           APP_ENV: test
-          DATABASE_URL: sqlite:///./data/ci.db
-          AGENT_LLM_ENABLED: "false"
-          AGENT_REWRITE_ENABLED: "false"
-          OPENAI_API_KEY: test-only-placeholder
-      - name: Upload backend coverage
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: backend-coverage-${{ github.run_id }}
-          path: coverage.xml
-          if-no-files-found: warn
+          GEMINI_API_KEY: test-key
 
   frontend:
-    runs-on: [cohort3, self-hosted]
+    # The backend job never touches frontend/, so without this a TypeScript error or a
+    # broken import only surfaces when Vercel builds the deploy.
+    runs-on: self-hosted
     defaults:
       run:
-        working-directory: src/frontend
+        working-directory: frontend
+
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: npm
-          cache-dependency-path: src/frontend/package-lock.json
-      - name: Verify npm availability
-        run: npm --version && node --version
-      - run: npm ci
-      - run: npm run lint
-      - run: npm run test
-      - run: npm run build
 
-  deploy-staging:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
-    needs: [backend, frontend]
-    permissions:
-      contents: read
-      packages: write
-      id-token: write
-    uses: ./.github/workflows/deploy-staging.yml
-    secrets:
-      GHCR_TOKEN: ${{ secrets.GHCR_TOKEN }}
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint with oxlint
+        run: npm run lint
+
+      - name: Type-check and build
+        run: npm run build

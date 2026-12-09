@@ -19,7 +19,6 @@ Examples:
   # Quick interactive mode
   python scripts/log_manual.py
 """
-
 import argparse
 import json
 import os
@@ -39,7 +38,7 @@ def git(cmd):
 
 
 def interactive_mode():
-    """Prompt user for log info interactively."""
+    """Prompt the user for log info interactively."""
     print("\n📝 Manual AI Log Entry")
     print("=" * 40)
 
@@ -83,7 +82,7 @@ def main():
     if not student:
         student = os.environ.get("USERNAME", os.environ.get("USER", "unknown"))
         print(f"[log] ⚠️  git email not set! Using fallback: {student}", file=sys.stderr)
-        print('[log] Run: git config user.email "your@vinuni.edu.vn"', file=sys.stderr)
+        print(f"[log] Run: git config user.email \"your@vinuni.edu.vn\"", file=sys.stderr)
 
     entry = {
         "ts": ts,

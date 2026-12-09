@@ -1,50 +1,29 @@
-.PHONY: run livekit-backend livekit-worker livekit-frontend seed-demo-operator test test-coverage frontend-check ci-check lint compile migration-check format typecheck check clean
+.PHONY: run test lint format typecheck check clean sample-docs ingest-sample-docs
 
 run:
-	uvicorn src.main:app --reload --host 0.0.0.0 --port 8000
+	uvicorn backend.main:app --reload --host 0.0.0.0 --port 8000
 
-livekit-backend:
-	uv run --python 3.12 uvicorn src.main:app --reload --host 0.0.0.0 --port 8000
+# Rebuild seed-data/documents/*.docx from the catalogue JSON in seed-data/.
+sample-docs:
+	python scripts/seed/generate_sample_documents.py
 
-livekit-worker:
-	uv run --python 3.12 python -m src.voice_agent.server dev --log-level INFO
-
-livekit-frontend:
-	cd src/frontend && npm run dev
-
-seed-demo-operator:
-	uv run python -m scripts.seed_demo_operator
+# Upload and approve the sample documents through the running backend (see seed-data/documents/README.md).
+ingest-sample-docs:
+	python scripts/ingest_sample_documents.py
 
 test:
-	pytest tests/ -v
-
-test-coverage:
-	uv run pytest -q --cov=src --cov-report=term-missing --cov-report=xml:coverage.xml --cov-fail-under=60
-
-frontend-check:
-	cd src/frontend && npm run lint && npm run test && npm run build
-
-ci-check: check-uv-sync lint compile migration-check test-coverage frontend-check
-
-check-uv-sync:
-	@if [ ! -d .venv ] && [ ! -f uv.lock ]; then echo "ERROR: Run 'uv sync' first"; exit 1; fi
+	pytest tests/ -v --cov=backend --cov-report=term-missing --cov-fail-under=70
 
 lint:
-	uv run --python 3.12 ruff check src tests scripts eval_cases
-
-compile:
-	uv run --python 3.12 python -m compileall -q src tests scripts eval_cases
-
-migration-check:
-	APP_ENV=test DATABASE_URL=sqlite:///./data/ci.db uv run python -m alembic heads
+	ruff check backend/ tests/ eval/
 
 format:
-	ruff format src/ tests/
+	ruff format backend/ tests/ eval/
 
 typecheck:
-	mypy src/
+	mypy backend/
 
-check: lint format test
+check: lint format typecheck test
 
 clean:
 	find . -type d -name __pycache__ -exec rm -rf {} +

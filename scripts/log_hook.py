@@ -3,18 +3,12 @@
 Shared AI hook logger — works with Claude Code, Gemini CLI, Codex, Cursor, Copilot.
 Reads JSON from stdin, normalizes to common format, appends to .ai-log/session.jsonl
 """
-
 import json
 import os
 import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-
-try:
-    from scripts.ai_log_privacy import redact_secrets
-except ModuleNotFoundError:  # Direct execution: sys.path starts at scripts/.
-    from ai_log_privacy import redact_secrets
 
 VN_TZ = timezone(timedelta(hours=7))
 
@@ -40,13 +34,11 @@ def detect_tool(data: dict) -> str:
     tool_env = os.environ.get("AI_TOOL_NAME", "").lower()
     if tool_env:
         return tool_env
-    # Heuristics
     if "transcript_path" in data:
         return "codex"
     if data.get("hook_event_name", "").startswith(("Before", "After", "Session", "Pre", "Notification")):
         return "gemini"
     if data.get("hook_event_name", "")[0:1].islower():
-        # camelCase event names → Cursor or Copilot
         if "workspace_roots" in data:
             return "cursor"
         if "toolName" in data:
@@ -61,10 +53,6 @@ def normalize(data: dict, tool: str) -> dict | None:
     event = data.get("hook_event_name") or data.get("event", "")
     ts = datetime.now(VN_TZ).isoformat()
 
-    # Resolve repo from git origin. When cwd is not a git working tree (or
-    # origin isn't set), skip the event entirely — these entries can't be
-    # tied back to a team on the server and would just clutter the pending
-    # queue forever.
     origin = git("git remote get-url origin")
     if not origin:
         return None
@@ -76,7 +64,11 @@ def normalize(data: dict, tool: str) -> dict | None:
         "ts": ts,
         "tool": tool,
         "event": event,
-        "session_id": (data.get("session_id") or data.get("conversation_id") or data.get("generation_id") or ""),
+        "session_id": (
+            data.get("session_id") or
+            data.get("conversation_id") or
+            data.get("generation_id") or ""
+        ),
         "model": data.get("model", ""),
         "repo": repo,
         "branch": git("git rev-parse --abbrev-ref HEAD"),
@@ -86,20 +78,16 @@ def normalize(data: dict, tool: str) -> dict | None:
 
     if tool == "claude":
         prompt = ""
-        # UserPromptSubmit: prompt is at top level
         if event == "UserPromptSubmit":
             prompt = data.get("prompt", "")[:1000]
-        # PostToolUse: extract from tool_input
         elif isinstance(data.get("tool_input"), dict):
             prompt = data["tool_input"].get("prompt") or data["tool_input"].get("content") or ""
-        base.update(
-            {
-                "prompt": prompt,
-                "tool_name": data.get("tool_name", ""),
-                "tool_input": data.get("tool_input") if event != "UserPromptSubmit" else None,
-                "tool_response": str(data.get("tool_response", ""))[:500],
-            }
-        )
+        base.update({
+            "prompt": prompt,
+            "tool_name": data.get("tool_name", ""),
+            "tool_input": data.get("tool_input") if event != "UserPromptSubmit" else None,
+            "tool_response": str(data.get("tool_response", ""))[:500],
+        })
 
     elif tool == "gemini":
         if event == "BeforeAgent":
@@ -125,49 +113,36 @@ def normalize(data: dict, tool: str) -> dict | None:
             base.update({"prompt": prompt, "response_summary": answer})
 
     elif tool == "codex":
-        base.update(
-            {
-                "prompt": data.get("prompt", "")[:1000],
-                "turn_id": data.get("turn_id", ""),
-                "transcript_path": data.get("transcript_path", ""),
-            }
-        )
+        base.update({
+            "prompt": data.get("prompt", "")[:1000],
+            "turn_id": data.get("turn_id", ""),
+            "transcript_path": data.get("transcript_path", ""),
+        })
 
     elif tool == "cursor":
-        base.update(
-            {
-                "prompt": data.get("prompt", "")[:1000],
-                "files_context": data.get("attachments", []),
-            }
-        )
+        base.update({
+            "prompt": data.get("prompt", "")[:1000],
+            "files_context": data.get("attachments", []),
+        })
 
     elif tool == "copilot":
-        base.update(
-            {
-                "prompt": data.get("prompt", "")[:1000],
-                "tool_name": data.get("toolName", ""),
-                "tool_args": data.get("toolArgs"),
-            }
-        )
+        base.update({
+            "prompt": data.get("prompt", "")[:1000],
+            "tool_name": data.get("toolName", ""),
+            "tool_args": data.get("toolArgs"),
+        })
 
-    # Skip only true noise: no prompt AND no tool-specific payload (tool_input,
-    # response_summary, tool_response, tool_args, files_context). Previously
-    # this only checked `prompt`, which dropped Claude Bash/Edit events (their
-    # tool_input has `command` / `file_path`, not `prompt` or `content`) and
-    # any Gemini/Cursor/Copilot turn that carried context but no plain prompt.
-    payload_keys = ("prompt", "tool_input", "response_summary", "tool_response", "tool_args", "files_context")
-    lifecycle_events = ("Stop", "stop", "SessionEnd", "sessionEnd", "AfterModel")
-    has_payload = any(base.get(key) for key in payload_keys)
-    if not has_payload and event not in lifecycle_events:
+    _PAYLOAD_KEYS = ("prompt", "tool_input", "response_summary",
+                     "tool_response", "tool_args", "files_context")
+    _LIFECYCLE_EVENTS = ("Stop", "stop", "SessionEnd", "sessionEnd", "AfterModel")
+    has_payload = any(base.get(k) for k in _PAYLOAD_KEYS)
+    if not has_payload and event not in _LIFECYCLE_EVENTS:
         return None
 
     return base
 
 
 def main():
-    # Read stdin as UTF-8 explicitly. On Windows, sys.stdin defaults to the
-    # system code page (e.g. cp1252), which corrupts non-Latin1 prompts
-    # (Vietnamese, CJK, emoji) into mojibake. The hook payload is always UTF-8.
     raw = sys.stdin.buffer.read().decode("utf-8", errors="replace").strip()
     if not raw:
         sys.exit(0)
@@ -186,11 +161,9 @@ def main():
     log_dir.mkdir(exist_ok=True)
     log_file = log_dir / "session.jsonl"
 
-    safe_entry = redact_secrets(entry)
     with open(log_file, "a", encoding="utf-8") as f:
-        f.write(json.dumps(safe_entry, ensure_ascii=False) + "\n")
+        f.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
-    # Output valid JSON (required by some tools like Gemini)
     print(json.dumps({"status": "logged"}))
 
 

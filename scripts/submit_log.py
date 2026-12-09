@@ -9,29 +9,48 @@ After a successful submit, the live log is rotated:
 
 If the POST fails, the pending file is restored so nothing is lost.
 """
-
-import argparse
 import json
 import os
 import shutil
+import ssl
 import sys
 import time
 import urllib.error
 import urllib.request
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
-try:
-    from scripts.ai_log_privacy import redact_secrets
-except ModuleNotFoundError:  # Direct execution: sys.path starts at scripts/.
-    from ai_log_privacy import redact_secrets
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
-try:
-    from dotenv import load_dotenv
 
-    load_dotenv()
-except ImportError:
-    pass
+def load_project_env() -> None:
+    """Load the repository's .env even when the hook Python lacks dotenv."""
+    env_file = PROJECT_ROOT / ".env"
+    try:
+        from dotenv import load_dotenv
+
+        load_dotenv(env_file, override=False)
+        return
+    except ImportError:
+        pass
+
+    if not env_file.is_file():
+        return
+
+    for raw_line in env_file.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        value = value.strip()
+        if key and key not in os.environ:
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
+                value = value[1:-1]
+            os.environ[key] = value
+
+
+load_project_env()
 
 SERVER_URL = os.environ.get("AI_LOG_SERVER", "")
 API_KEY = os.environ.get("AI_LOG_API_KEY", "")
@@ -39,22 +58,38 @@ LOG_DIR = Path(os.environ.get("AI_LOG_DIR", ".ai-log"))
 LOG_FILE = LOG_DIR / "session.jsonl"
 ARCHIVE_DIR = LOG_DIR / "archive"
 
-# Match server-side MAX_BATCH_ENTRIES so we never get a 422.
-# If the local file has more than this, we submit the oldest BATCH_LIMIT
-# and leave the rest for the next push.
 BATCH_LIMIT = 500
 
 
-def _archive_entries(entries: list[dict]) -> None:
-    """Append only the sanitized submitted entries to the daily archive."""
-    if not entries:
+def ssl_context() -> ssl.SSLContext:
+    """Use a trusted CA bundle when Git's Python has no default bundle."""
+    candidates = [Path(os.environ["AI_LOG_CA_FILE"])] if os.environ.get("AI_LOG_CA_FILE") else []
+    try:
+        import certifi
+
+        candidates.append(Path(certifi.where()))
+    except ImportError:
+        pass
+    candidates.extend((
+        Path("/etc/ssl/certs/ca-certificates.crt"),
+        Path("/etc/ssl/cert.pem"),
+        Path("C:/msys64/usr/ssl/certs/ca-bundle.crt"),
+    ))
+    for ca_file in candidates:
+        if ca_file.is_file():
+            return ssl.create_default_context(cafile=str(ca_file))
+    return ssl.create_default_context()
+
+
+def _archive(pending: Path) -> None:
+    """Append pending file to today's archive. Never overwrites existing data."""
+    if not pending.exists() or pending.stat().st_size == 0:
         return
     ARCHIVE_DIR.mkdir(parents=True, exist_ok=True)
-    today = datetime.now(UTC).strftime("%Y-%m-%d")
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     archive_file = ARCHIVE_DIR / f"{today}.jsonl"
-    with open(archive_file, "a", encoding="utf-8") as destination:
-        for entry in entries:
-            destination.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    with open(pending, "rb") as src, open(archive_file, "ab") as dst:
+        shutil.copyfileobj(src, dst)
 
 
 def _restore_pending(pending: Path) -> None:
@@ -63,7 +98,6 @@ def _restore_pending(pending: Path) -> None:
     if not pending.exists():
         return
     if LOG_FILE.exists():
-        # Concat: pending (older) + LOG_FILE (newer) → LOG_FILE
         tmp = LOG_FILE.with_suffix(".merge.jsonl")
         with open(tmp, "wb") as out:
             with open(pending, "rb") as a:
@@ -76,14 +110,7 @@ def _restore_pending(pending: Path) -> None:
         pending.rename(LOG_FILE)
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Submit queued AI logs")
-    parser.add_argument(
-        "--strict",
-        action="store_true",
-        help="return a non-zero exit code when the server submission fails",
-    )
-    args = parser.parse_args()
+def main():
     if not SERVER_URL:
         print("[ai-log] AI_LOG_SERVER not set — skipping submission.", file=sys.stderr)
         sys.exit(0)
@@ -92,8 +119,6 @@ def main() -> None:
         print("[ai-log] No logs to submit.", file=sys.stderr)
         sys.exit(0)
 
-    # Atomic rename closes the race window: hook writes that arrive after this
-    # land in a fresh LOG_FILE, not in the batch we're about to POST.
     pending = LOG_FILE.with_name(f"session.pending.{int(time.time())}.jsonl")
     try:
         LOG_FILE.rename(pending)
@@ -112,12 +137,12 @@ def main() -> None:
                 leftover_lines.append(line)
                 continue
             try:
-                entries.append(redact_secrets(json.loads(stripped)))
+                entries.append(json.loads(stripped))
             except json.JSONDecodeError:
-                pass  # drop unparseable line
+                pass
 
     if not entries:
-        # Nothing to send; archive whatever was there (probably junk) and bail.
+        _archive(pending)
         pending.unlink()
         print("[ai-log] No valid entries to submit.", file=sys.stderr)
         sys.exit(0)
@@ -134,23 +159,17 @@ def main() -> None:
     )
 
     try:
-        with urllib.request.urlopen(req, timeout=10) as resp:
+        with urllib.request.urlopen(req, timeout=10, context=ssl_context()) as resp:
             print(f"[ai-log] Submitted {len(entries)} entries → {resp.status}", file=sys.stderr)
     except urllib.error.URLError as e:
-        # Failure: restore the whole pending (including leftover) for next push.
         _restore_pending(pending)
         print(f"[ai-log] Submit failed: {e} — logs kept locally.", file=sys.stderr)
-        if args.strict:
-            sys.exit(1)
-        sys.exit(0)  # Hooks must not block git push on server error.
+        sys.exit(0)
 
-    # Success: archive the submitted batch, then handle any leftover.
-    _archive_entries(entries)
+    _archive(pending)
     pending.unlink()
 
     if leftover_lines:
-        # More than BATCH_LIMIT entries existed; put the rest back so the
-        # next push picks them up.
         with open(LOG_FILE, "a", encoding="utf-8") as f:
             f.writelines(leftover_lines)
         print(

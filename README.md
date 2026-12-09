@@ -1,221 +1,301 @@
-# AloSM AI Booking Assistant
+<div align="center">
 
-Web app đặt xe bằng **text hoặc voice**. Phạm vi chính gồm Login/Auth, Homepage với AloSM Assistant, booking/trip status demo và operator handoff; chưa gồm live tracking realtime, payment hoặc wallet.
+<img src="./assets/logo-full.png" alt="Auremont Logo" width="380" />
 
-Bắt đầu đọc [docs/README.md](docs/README.md), sau đó xem
-[docs/LIVEKIT_TEAM_SETUP.md](docs/LIVEKIT_TEAM_SETUP.md) và
-[docs/PROJECT_SOURCE_OF_TRUTH.md](docs/PROJECT_SOURCE_OF_TRUTH.md).
+### **AUREMONT AI AGENT**
+**Real-Estate AI Sales & Consultation Platform**
 
-Kiến trúc tổng thể: [docs/PROJECT_SYSTEM_SPECIFICATION.md](docs/PROJECT_SYSTEM_SPECIFICATION.md) · [docs/architecture_diagram.md](docs/architecture_diagram.md) ·
-Product requirements: [docs/PRD_AloSM_Voice.md](docs/PRD_AloSM_Voice.md)
+*Grounded RAG • Real-Time Inventory HTTP Tool • Self-Reflecting Verifier • Deterministic Human-in-the-Loop Risk Gate*
 
-Setup LiveKit chi tiết cho thành viên mới:
-[docs/LIVEKIT_TEAM_SETUP.md](docs/LIVEKIT_TEAM_SETUP.md).
+---
 
-## 1. Setup
+[![Python 3.11](https://img.shields.io/badge/Python-3.11-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
+[![FastAPI](https://img.shields.io/badge/FastAPI-0.115+-009688?style=for-the-badge&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
+[![React 19](https://img.shields.io/badge/React-19.0-61DAFB?style=for-the-badge&logo=react&logoColor=black)](https://react.dev/)
+[![LangGraph](https://img.shields.io/badge/LangGraph-Orchestration-FF6F00?style=for-the-badge&logo=langchain&logoColor=white)](https://langchain-ai.github.io/langgraph/)
+[![Qdrant](https://img.shields.io/badge/Qdrant-Vector_DB-DC2626?style=for-the-badge&logo=qdrant&logoColor=white)](https://qdrant.tech/)
+[![Redis](https://img.shields.io/badge/Redis-Memory_&_Cache-DC382D?style=for-the-badge&logo=redis&logoColor=white)](https://redis.io/)
+[![MySQL 8.4](https://img.shields.io/badge/MySQL-8.4_LTS-4479A1?style=for-the-badge&logo=mysql&logoColor=white)](https://www.mysql.com/)
+[![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?style=for-the-badge&logo=docker&logoColor=white)](https://www.docker.com/)
 
-Yêu cầu: Python 3.12, [uv](https://docs.astral.sh/uv/), Node.js/npm và FFmpeg/FFprobe.
+</div>
 
-```bash
-uv sync
-cp .env.example .env
+---
 
-cd src/frontend
-npm ci
+## 📌 Executive Overview
+
+### The Real Estate Sales Challenge
+Real-estate sales professionals and customer support agents face a high-stakes, fast-paced environment:
+- **Massive, Fragmented Knowledge Base**: Hundreds of pages of project prospectuses, complex payment schedules, zoning legalities, and shifting discount policies across multiple documents (PDF, DOCX, XLSX).
+- **High Consequence of Error**: Quoting an inaccurate price, invalid discount percentage, or outdated payment milestone can lead directly to contract disputes, brand damage, and financial liability.
+- **Dynamic Inventory Churn**: Unit availability changes second-by-second on live internal databases — static RAG answers risk quoting units that are already reserved or sold.
+- **Latency vs. Accuracy Tradeoff**: Sales reps in the field need responsive, grounded answers while consulting clients live.
+
+### The Auremont Solution
+**Auremont** is an AI assistant designed specifically for real-estate sales enablement and customer consultation. Built on a stateful **LangGraph** orchestration graph, Auremont combines semantic retrieval with real-time tool execution, a second-pass LLM verifier with self-reflection, and a deterministic **Human-in-the-Loop (HITL)** risk gate for Sale answers.
+
+---
+
+## 🏗 System Architecture & Pipeline
+
+Auremont implements one stateful **LangGraph StateGraph**:
+
+```mermaid
+flowchart TB
+  Start(["User / Sale Query"]) --> Preflight["Preflight policy checks"]
+  Preflight --> Scope["Resolve project / topic scope"]
+  Scope --> CacheCheck{"Semantic cache<br/>Normalized similarity >= 0.95?"}
+
+  CacheCheck -- "Hit" --> CachedResponse(["Cached answer<br/>Risk flag re-evaluated"])
+  CacheCheck -- "Miss" --> Retrieve["Qdrant retrieval<br/>Dense + optional BM25"]
+  Retrieve --> Criteria["Resolve search criteria"]
+
+  Criteria -- "Inventory needed" --> ToolCall["Inventory HTTP API"]
+  Criteria -- "No inventory" --> ImageTool
+  ToolCall --> Diagnose["Diagnose inventory result"]
+  Diagnose --> ImageTool["Select matching project images"]
+
+  ImageTool --> Generate["Generate structured answer"]
+  Generate --> SkipVerify{"Image-only, conversation-meta,<br/>or no grounded context?"}
+  SkipVerify -- "Yes" --> RiskCheck
+  SkipVerify -- "No" --> Verify["Faithfulness / Relevancy / Completeness"]
+
+  Verify -- "Low score, retry available" --> BumpRetry["Carry feedback into regeneration"]
+  BumpRetry --> Generate
+  Verify -- "Low score, decline/exhausted" --> Decline(["Low-confidence notice"])
+  Verify -- "Pass score >= 0.7" --> RiskCheck{"Price / commitment risk?"}
+
+  RiskCheck -- "Sale: true" --> HITLCard(["Sale confirmation and copy gate"])
+  RiskCheck -- "Customer: true" --> CustomerResponse(["Direct PUBLIC-tier answer<br/>HITL flag hidden by customer API"])
+  RiskCheck -- "False" --> VerifiedResponse(["Answer with citations / images"])
 ```
 
-Sau khi copy `.env`, chọn profile trong
-[`README.md`](README.md). Chỉ chạy
-`uv run alembic upgrade head` khi dùng profile development có database persistence;
-profile `APP_ENV=test` để smoke nhanh không cần migration.
+---
 
-Chạy hai terminal:
+## 🌟 Key Capabilities & Technical Highlights
 
+### 1. 🛡️ Second-Pass Verification & Reflexion Self-Correction Loop
+- **Second-Pass Judge**: Eligible generated drafts are evaluated in a separate verifier call scoring three dimensions: **Faithfulness** (grounded in context), **Answer Relevancy** (answers what was asked), and **Completeness** (covers all sub-questions). Image-only, conversation-meta, and empty-context answers may skip this call.
+- **Reflexion Retries (`MAX_GENERATE_RETRIES=1`)**: When a draft scores below threshold ($\tau = 0.7$), the Verifier's exact diagnosis (e.g., `"thiếu tiến độ đợt 2"`) is fed back into the prompt for a targeted, corrected re-generation.
+- **Reflection Memory**: Defect patterns are distilled and stored in Redis (`reflection:lessons`) to inoculate future sessions against repeating identical mistakes.
+
+### 2. ⚡ Deterministic Human-in-the-Loop (HITL) Safety Gate
+- **Conservative Regex Risk Classifier**: Evaluates answers with zero LLM overhead for financial units (`tỷ`, `triệu`, `VND`), raw numbers ($\ge 9$ digits), percentages, and commitment phrasing such as `đặt cọc`, `cam kết`, `hợp đồng`, and `sổ hồng`.
+- **Sale Confirmation Flow**: When `requires_hitl = True`, the answer is shown in a warning card. The sales rep must review and click **Confirm** before using the card's copy action.
+
+### 3. 🛠️ Live Inventory HTTP Tool
+- Real-time stock queries (`"Còn căn 2PN nào không?"`) are routed by the pipeline to an HTTP inventory API rather than answered from static vector embeddings.
+- **Configurable Slug Mapping**: `INVENTORY_PROJECT_MAP` optionally maps catalogue slugs to inventory API project codes using comma-separated `slug=code` entries and an optional `*=code` fallback.
+
+### 4. 🚀 Optional Hybrid Retrieval & Verifier Bypass
+- **Dense + Optional Sparse Search**: When enabled, combines semantic embeddings with local BM25 keyword matching (FastEmbed) via Reciprocal Rank Fusion (RRF).
+- **Semantic Cache (`salesmate_qa_cache`)**: Eligible opening questions can reuse a verified answer when the normalized similarity reaches `0.95`. Cache lookup still creates a query embedding, but skips retrieval, generation, and verification on a hit.
+- **Verifier Bypass**: Explicit image requests, conversation-meta questions, and answers without grounded retrieval/inventory/catalog context can skip the secondary Verifier call; `risk_check` still runs.
+
+### 5. 👥 Dual-Audience RBAC & Document Visibility Quarantine
+- **Role-Based Clearances**:
+  - `INTERNAL`: Sales reps and Admins can query internal pricing policies, commission sheets, and unreleased documents.
+  - `PUBLIC`: Customer chat strictly filters retrieval to public marketing material; answers are formulated in a polite, discovery-focused consultative tone.
+- **Automated Anti-Injection & Ingestion Scanner**: Parses PDF and DOCX uploads, scans extracted text for prompt-injection patterns, and quarantines exact duplicate content before publication.
+
+---
+
+## 🛠️ Technology Stack
+
+| Layer | Technology | Purpose |
+| :--- | :--- | :--- |
+| **Backend Core** | FastAPI • Python 3.11 • Pydantic v2 | Async REST API, validation, dependency injection |
+| **Orchestration** | LangGraph (`StateGraph`) | Stateful cyclic workflow with conditional branching |
+| **LLM & Embeddings** | Google Gemini (`gemini-3.5-flash-lite`, `gemini-embedding-001`) | Fast reasoning, structured JSON outputs, high-dimensional vector embeddings |
+| **Reranking** | Cohere Rerank v3.5 *(optional hosted cross-encoder)* | Context ranking followed by local duplicate removal |
+| **Vector DB** | Qdrant | Dense vector search, optional BM25 sparse vectors, semantic QA cache |
+| **Relational DB** | MySQL 8.4 LTS • SQLAlchemy 2.0 • Alembic | Structured relational storage (users, sessions, messages, audit logs) |
+| **Memory & Cache** | Redis 7 Alpine *(AOF persistence, fail-open)* | Long-term user preferences, Reflection Memory, search criteria |
+| **Object Storage** | MinIO (S3-compatible) | Secure document storage, project image CDN caching |
+| **Frontend SPA** | React 19 • Vite • TypeScript • CSS • Internal SVG icon components | Responsive UI with Sale, Admin, and Public Customer modes |
+| **Evaluation** | Custom Graders • Golden Regression Dataset • DeepEval • Pytest | Continuous quality evaluation, latency benchmarking, hallucination tracking |
+
+---
+
+## 🌐 Infrastructure & Ports
+
+Production probes and observability are exposed at `/health/live`, `/health/ready`, and `/metrics`. Reliability
+targets, PromQL examples, and the error-budget policy are defined in [SLO.md](SLO.md).
+
+| Service | Container / Service | Port (Host) | Internal URL | Purpose |
+| :--- | :--- | :--- | :--- | :--- |
+| **Backend** | `ai20k_backend` | `8000` | `http://backend:8000` | REST API, OpenAPI docs (`/docs`) |
+| **Frontend** | `ai20k_frontend` | `5173` | `http://frontend:80` | React 19 Client UI |
+| **MySQL** | `ai20k_mysql` | `3307` | `mysql:3306` inside Docker | Relational Database |
+| **Qdrant** | `ai20k_qdrant` | `6333` | `http://qdrant:6333` | Vector Database & Semantic Cache |
+| **Redis** | `ai20k_redis` | `6379` | `redis://redis:6379/0` | Memory & Lesson Storage |
+| **MinIO API** | `ai20k_minio` | `9000` | `http://minio:9000` | S3 Object Storage API |
+| **MinIO Console** | `ai20k_minio` | `9001` | `http://minio:9001` | MinIO Web Management Console |
+
+---
+
+## 🚀 Quick Start Guide
+
+### Prerequisites
+- [Docker Desktop](https://www.docker.com/products/docker-desktop/) (recommended for full-stack deployment)
+- Node.js 20.19+ and Python 3.11+ (when running the application processes locally)
+- A valid [Google Gemini API Key](https://aistudio.google.com/)
+
+### 1. Clone & Configure
 ```bash
-# Terminal 1 — backend: http://localhost:8000
-uv run uvicorn src.main:app --reload --host 0.0.0.0 --port 8000
+# Clone the repository
+git clone https://github.com/AI20K-Build-Phase-Cohort-3/P-110.git
+cd P-110
 
-# Terminal 2 — frontend: http://localhost:5173
-cd src/frontend
+# Configure environment files
+cp .env.example .env
+cp frontend/.env.example frontend/.env
+```
+
+Open `.env` and fill in your keys:
+```env
+GEMINI_API_KEY=your_actual_gemini_api_key_here
+SECRET_KEY=generate_a_secure_random_key_for_production
+```
+
+### 2. Launch with Docker Compose (Recommended)
+```bash
+# Start all 6 containerized services
+docker compose up -d --build
+```
+> Database migrations, schema seeding, and default demo accounts are automatically applied on startup!
+
+- **Sale / Customer App**: `http://localhost:5173`
+- **Swagger API Docs**: `http://localhost:8000/docs`
+- **Default Accounts** (development only — never seeded when `APP_ENV` is a production value):
+  - **Sale User**: `sale_test` / `pass1234`
+  - **Admin User**: `admin_test` / `pass1234`
+
+#### Load the sample documents into RAG
+The project catalogue is seeded automatically, but the RAG knowledge base (Qdrant) starts empty. Ingest the
+sample documents in [`seed-data/documents/`](seed-data/documents/README.md) through the real upload pipeline:
+```bash
+# Everything (34 documents; needs a fair amount of Gemini quota)
+docker compose exec backend python scripts/ingest_sample_documents.py
+# Or a subset, e.g. on the Gemini free tier
+docker compose exec backend python scripts/ingest_sample_documents.py --project the-beverly --project hai-au
+```
+
+### 3. Local Application Processes with Local Infrastructure
+```bash
+# 1. Start the required local data services
+docker compose up -d qdrant redis minio
+
+# 2. Setup Python Virtual Environment
+python -m venv .venv
+.venv\Scripts\activate      # On Windows
+# source .venv/bin/activate # On Linux/macOS
+
+# 3. Install dependencies
+pip install -r requirements.txt
+
+# 4. Create the SQLite directory and apply database migrations
+mkdir data
+alembic upgrade head
+
+# 5. Start backend server
+uvicorn backend.main:app --reload --port 8000
+
+# 6. Start frontend (in a separate terminal)
+cd frontend
+npm ci
 npm run dev
 ```
 
-Demo account chỉ dùng trực tiếp khi `APP_ENV=test`. Với durable development database,
-hãy đăng ký qua UI hoặc dùng account đã được seed trong database dev:
+---
+
+## 📂 Repository Structure
 
 ```text
-Phone:    0901234567
-Password: Password123!
+P-110/
+├── assets/                    # Project logos
+├── backend/
+│   ├── ai/                    # Prompts, citations, intent, guardrails & price/commitment risk check
+│   ├── core/                  # Configuration, database engines, security, rate limiting
+│   ├── middleware/            # Request logging and Prometheus metrics
+│   ├── models/                # SQLAlchemy ORM models (User, Session, Message, Audit)
+│   ├── schemas/               # Pydantic schemas for request/response serialization
+│   ├── repositories/          # Abstracted data-access layer (Session, Message, Document)
+│   ├── services/              # Application services, grouped by capability:
+│   │   ├── chat/              # Answering a question
+│   │   │   ├── agent_pipeline.py      # LangGraph orchestrator
+│   │   │   ├── rag_service.py         # Hybrid retrieval and context selection
+│   │   │   ├── verifier_service.py    # Independent LLM judge & feedback generator
+│   │   │   ├── cache_service.py       # Semantic QA vector cache in Qdrant
+│   │   │   ├── memory_service.py      # Long-term customer preferences in Redis
+│   │   │   ├── reflection_memory.py   # Self-correction lessons in Redis
+│   │   │   ├── search_criteria.py     # Structured search criteria per session
+│   │   │   ├── inventory_service.py   # Live stock API client with slug mapping
+│   │   │   └── catalog_*/answer_images_service.py # Catalogue facts, offers, photos
+│   │   ├── documents/         # Knowledge base: parse, scan, classify, chunk, index, conflicts
+│   │   ├── leads/             # Lead scoring and customer summaries for the Sale handoff
+│   │   ├── billing_service.py # Plans, quotes and subscription requests
+│   │   └── news_service.py    # News drafts, review and publication
+│   ├── routers/               # FastAPI route controllers (Auth, Sale, Customer, Admin, HITL)
+│   ├── utils/                 # Shared helpers (text, time, phone, PII, VND)
+│   └── main.py                # Application entrypoint and lifespan management
+├── frontend/                  # React 19 + Vite SPA (Sale, Admin, Customer interfaces)
+├── migrations/                # Alembic database schema migrations
+├── seed-data/                 # Catalogue JSON (→ MySQL), image manifest, sample DOCX documents (→ RAG)
+├── scripts/                   # Catalogue loaders, sample-document generator and ingester
+├── eval/                      # Evaluation suite, golden dataset, LLM grading runners
+├── tests/                     # 1,400+ automated unit, integration, and regression tests
+├── docs/                      # Comprehensive developer guides, conflict resolution specs
+└── docker-compose.yml         # Local 6-service development stack
 ```
 
-### Chạy LiveKit Voice Agent
+---
 
-LiveKit runtime cần ba tiến trình; mỗi lệnh chạy trong một terminal riêng. Chỉ
-chạy một worker `alosm-voice` để tránh nhiều job test cùng tồn tại:
+## 🧪 Testing & Quality Assurance
+
+Auremont maintains strict test coverage across all critical pipeline components:
 
 ```bash
-# Terminal 1 — FastAPI control/business plane
-make livekit-backend
+# Run unit & service tests (no Docker needed, mocked dependencies)
+pytest tests/test_services tests/test_api -v
 
-# Terminal 2 — native LiveKit AgentServer/AgentSession worker
-make livekit-worker
+# Run inventory & reflexion verification tests specifically
+pytest tests/test_services/test_inventory_service.py tests/test_services/test_agent_pipeline_reflexion.py -v
 
-# Terminal 3 — React dùng LiveKit useSession
-make livekit-frontend
+# Run full golden regression gate
+pytest tests/test_services/test_golden_regression.py -v
+
+# Run nightly answer-quality eval against the real model (requires GEMINI_API_KEY,
+# pip install -r requirements-eval.txt)
+python -m eval.deepeval_suite --judge-model gemini-3.1-pro-preview --repeats 3
+
+# Run the same backend quality checks as CI
+ruff check backend tests eval
+ruff format --check backend tests eval
+mypy backend
 ```
 
-Các lệnh trên chạy LiveKit voice và Core Agent text độc lập. Nếu lần đầu agent chưa
-tham gia do cold start/dispatch tạm thời, UI tự tạo lại đúng một cuộc gọi; nếu vẫn
-lỗi, nút **Tạo lại cuộc gọi** sẽ đóng LiveKit session cũ và tạo call ID, Room và
-agent dispatch mới.
+---
 
-Để debug lỗi mất câu, ngắt giọng hoặc nhận sai địa điểm trong local test, chạy
-worker với native LiveKit event logging. Terminal vẫn hiện event ngắn và bản đầy đủ
-được lưu dạng JSONL trong `logs/livekit/`:
+## 🤝 Contributing
 
-```bash
-LIVEKIT_DEBUG_EVENT_LOG=true \
-LIVEKIT_DEBUG_TRANSCRIPTS=true \
-make livekit-worker
-```
+Setup, the four checks CI runs, and the parts of the pipeline that need care are in
+[CONTRIBUTING.md](CONTRIBUTING.md). Security policy and secret handling are in
+[SECURITY.md](SECURITY.md).
 
-Transcript mặc định không được lưu; chỉ bật `LIVEKIT_DEBUG_TRANSCRIPTS=true` cho
-phiên local đã được phép debug. Logger không ghi raw audio, token, credential, tool
-arguments hoặc provider payload.
+---
 
-### Quality gates trước khi mở PR
+## 📄 License & Acknowledgments
 
-Chạy cùng các gate như CI bằng một lệnh:
+This project is licensed under the [**MIT License**](LICENSE). Developed as part of the **AI20K Build Phase (Cohort 3)**. Special thanks to the instructors and mentors for technical guidance on multi-agent architectures and enterprise RAG standards.
 
-```bash
-make ci-check
-```
+---
 
-Backend phải đạt tối thiểu 60% line coverage và xuất `coverage.xml`. Frontend phải
-qua unit tests, lint và production build. CI chạy trên mọi push và pull request vào
-`main`/`develop`; staging chỉ deploy commit `develop` sau khi workflow CI của chính
-commit đó thành công.
+## 👤 Authors
 
-## 2. Environment variables
-
-Copy `.env.example` thành `.env`; không commit secret.
-
-| Biến | Khi nào cần | Giá trị/vai trò |
-|---|---|---|
-| `APP_ENV` | Luôn có | `development`, `test` hoặc `production` |
-| `DATABASE_URL` | Luôn có | SQLite local hoặc PostgreSQL runtime URL |
-| `DATABASE_URL_MIGRATIONS` | Supabase/PostgreSQL | Connection riêng cho Alembic |
-| `AGENT_LLM_ENABLED` | Chat/booking qua LLM | Mặc định `false`; bật khi đã có provider key |
-| `AGENT_LLM_MODEL` | Chat/booking qua LLM | Model hỗ trợ tool calling |
-| `AGENT_LLM_BASE_URL` | LLM | OpenAI endpoint hoặc OpenRouter endpoint |
-| `OPENAI_API_KEY` | Core Agent hoặc LiveKit provider OpenAI | Không thay thế bằng OpenRouter key |
-| `OPENROUTER_API_KEY` | LLM/rewrite qua OpenRouter | Chỉ dùng với `openrouter.ai` base URL |
-| `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET` | Voice realtime | Cùng một LiveKit project |
-| `LIVEKIT_STT_*`, `LIVEKIT_LLM_*`, `LIVEKIT_TTS_*` | Voice model | Provider/model cho worker LiveKit |
-| `QUOTE_SIGNING_KEY` | Durable quote | Secret tối thiểu 32 ký tự |
-| `FIELD_ENCRYPTION_KEY` | 2FA fields | Secret tối thiểu 32 ký tự |
-| `VITE_API_URL` | Frontend deploy khác origin | Mặc định `http://localhost:8000` |
-
-### OpenRouter cho Core Agent text
-
-```env
-OPENROUTER_API_KEY=...
-AGENT_LLM_ENABLED=true
-AGENT_LLM_BASE_URL=https://openrouter.ai/api/v1
-AGENT_LLM_MODEL=openai/gpt-5.6-luna-pro
-```
-
-### Database
-
-Local không cần Supabase:
-
-```env
-DATABASE_URL=sqlite:///./data/app.db
-```
-
-Với Supabase, project này dùng transaction pooler cho app và direct/session connection cho migration:
-
-```env
-DATABASE_URL=postgresql://postgres.<PROJECT_REF>:<PASSWORD>@<POOLER_HOST>:5432/postgres
-DATABASE_URL_MIGRATIONS=postgresql://postgres:<PASSWORD>@db.<PROJECT_REF>.supabase.co:5432/postgres
-```
-
-Direct connection thường cần IPv6; lấy đúng URL từ nút **Connect** trong Supabase Dashboard. Không đưa database password hoặc service-role key vào frontend. Chi tiết: [`docs/verification/database.md`](docs/verification/database.md) và [Supabase connection guide](https://supabase.com/docs/guides/database/connecting-to-postgres).
-
-Tạo hai application secrets độc lập:
-
-```bash
-python -c "import secrets; print(secrets.token_urlsafe(48))"
-```
-
-## 3. Sample queries
-
-Happy path Hà Nội hiện yêu cầu chọn candidate cụ thể cho VinUni và Hồ Gươm:
-
-```text
-User: Cho tôi xe 4 chỗ từ VinUni tới Hồ Gươm.
-User: Tôi chọn Cổng chính VinUni.
-User: Tôi chọn Bưu điện Hà Nội.
-User: Đúng, tôi xác nhận đặt chuyến này.
-```
-
-Các câu thử Voice rewrite:
-
-```text
-Đón tôi ở Bình Yuni rồi đi Hồ Cương.
-Tôi chọn cổng thành cũng.       # khi Agent đang hỏi cổng VinUni
-Không, tôi muốn sửa điểm đến.
-```
-
-API examples:
-
-```bash
-# Login
-curl -X POST http://localhost:8000/api/v1/auth/login \
-  -H 'Content-Type: application/json' \
-  -d '{"phone":"0901234567","password":"Password123!"}'
-
-# Text turn
-curl -X POST http://localhost:8000/api/v1/sessions/<SESSION_ID>/messages \
-  -H 'Authorization: Bearer <ACCESS_TOKEN>' \
-  -H 'Content-Type: application/json' \
-  -d '{"message":"Cho tôi xe 4 chỗ từ VinUni tới Hồ Gươm","source":"TEXT"}'
-
-# Voice uses the LiveKit connection-details endpoint and native Room transport.
-```
-
-## 4. Tests và eval evidence
-
-```bash
-# Full backend/agent/voice suite
-uv run pytest -q
-uv run ruff check src tests eval_cases
-
-# Frontend
-cd src/frontend
-npm run lint
-npm run build
-```
-
-Chạy 6 Agent workflow evals nhiều lượt và selected regression tests:
-
-```bash
-uv run python -m eval_cases.run_agent_workflow_evals
-```
-
-Kết quả tổng hợp nằm tại [`eval_cases/agent_workflow_eval_summary.json`](eval_cases/agent_workflow_eval_summary.json). Mỗi case có một JSON riêng ghi toàn bộ lượt user/agent, semantic decision, backend tool call và state sau lượt đó trong [`eval_cases/results/`](eval_cases/results/). Các case gồm happy path, đổi điểm đón, đổi điểm đến, đổi loại xe, yêu cầu ngoài phạm vi và handoff tổng đài viên. Xem [`eval_cases/README.md`](eval_cases/README.md) để tái chạy evidence.
-
-Các eval dùng scripted semantic decisions để tái lập nhưng vẫn chạy production Agent/state machine/backend tools ở chế độ in-memory; không gọi provider thật và không cần API key.
-
-## 5. Project layout
-
-| Thư mục | Nội dung |
-|---|---|
-| `src/frontend/` | React Login, Homepage và Assistant popup |
-| `src/backend/` | FastAPI routes, services, repositories và provider adapters |
-| `src/agents/` | Core Agent model/tool loop, typed state và guardrails |
-| `src/voice_agent/` | LiveKit AgentSession, booking tools, persistence và handoff |
-| `migrations/` | Alembic migrations |
-| `data/gazetteer/` | Hà Nội places, ASR aliases và landmark candidates |
-| `eval_cases/` | Reproducible MVP evaluation và JSON evidence |
-| `docs/` | Architecture, runtime contracts và operations guides |
+| Name | Student ID | Role |
+| :--- | :--- | :--- |
+| Nguyễn Quang Vinh | 2A202601517 | Team Lead |
+| Hoàng Trường Giang | | Member |
+| Lê Thị Trúc Linh | | Member |
+| Đào Ngọc Duy | | Member |

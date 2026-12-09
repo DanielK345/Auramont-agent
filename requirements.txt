@@ -1,46 +1,59 @@
 # Core
 fastapi>=0.115.0
 uvicorn[standard]>=0.34.0
-python-multipart>=0.0.9
-pydantic>=2.10.0
+pydantic[email]>=2.10.0
 pydantic-settings>=2.7.0
 python-dotenv>=1.0.0
-redis>=5.2.0
-celery>=5.4.0
-pyotp>=2.9.0               # 2FA TOTP thật (AuthService) — thuần Python, không cần dịch vụ ngoài
+python-multipart>=0.0.12
+prometheus-client>=0.21.0
+# IANA timezone database for ZoneInfo on Windows/minimal containers.
+tzdata>=2025.2
 
-# Database / persistence
+# AI orchestration
+# Pinned to the 1.x line: agent_pipeline uses the LangGraph 1.x StateGraph API, which
+# differs substantially from 0.2.x. `langchain-core` arrives transitively via langgraph;
+# the umbrella `langchain` package is not used anywhere and is deliberately not listed.
+langgraph>=1.2,<2
+
+# Database
 sqlalchemy>=2.0.0
+pymysql>=1.1.0
 alembic>=1.14.0
-psycopg2-binary>=2.9.0    # driver sync — dùng bởi Alembic (migrations/env.py)
-asyncpg>=0.30.0           # driver async — dùng bởi app runtime (src/backend/db/base.py)
-aiosqlite>=0.20.0         # driver async cho SQLite — local dev/test, không cần Supabase để chạy pytest
-cryptography>=45.0.0      # application-level encryption for TOTP and sensitive fields
-tzdata>=2024.1            # zoneinfo cần package này trên Windows (ZoneInfo("Asia/Ho_Chi_Minh") ở conversation_logger.py)
+# sqlite (built-in)
 
-# AI / LangChain
-langchain>=0.3.0
-langchain-openai>=0.3.0
-langgraph>=0.2.0
-openai>=1.60.0
-rapidfuzz>=3.0.0          # fuzzy string matching for place search
+# Auth
+bcrypt>=4.2.0
+python-jose[cryptography]>=3.3.0
 
-#Vector Store (uncomment as needed)
-chromadb>=0.5.0
+# Storage / Vector DB
+minio>=7.2.0
+qdrant-client>=1.12.0
+redis>=5.0.0
+# BM25 sparse vectors for hybrid retrieval, computed locally (no API calls).
+fastembed>=0.4.2,<0.5
+
+# LLM - Gemini
+google-genai>=1.0.0
+
+# Reranking - Cohere Rerank v3.5 (hosted cross-encoder)
+cohere>=5.13.0,<8
 
 # Dev tools
 ruff>=0.8.0
 pytest>=8.0.0
 pytest-asyncio>=0.24.0
+# CI fails the build below a coverage floor, so the plugin is a hard requirement of the
+# test step rather than something a developer happens to have installed.
 pytest-cov>=6.0.0
 httpx>=0.28.0
+mypy>=1.13.0
 
-# LiveKit Realtime Voice Agent
-livekit>=1.0.0
-livekit-api>=1.0.0
-livekit-agents==1.6.8
-livekit-plugins-elevenlabs==1.6.8
-livekit-plugins-google==1.6.6
-livekit-plugins-openai==1.5.0
-opentelemetry-exporter-otlp-proto-http>=1.30.0,<2
-opentelemetry-sdk>=1.30.0,<2
+# Offline answer-quality eval (`eval/deepeval_suite.py`) is in requirements-eval.txt, not
+# here: the Dockerfile installs this file wholesale into the production image, and deepeval
+# is a large dependency that nothing under backend/ imports.
+
+# Handle docx and pdf
+# Capped below 2.0: PyMuPDF 2.0 changes table text extraction ("B6-CT02" becomes
+# "B6 -CT02"), which breaks identifier matching on ingested price tables.
+PyMuPDF>=1.24,<2
+python-docx>=1.1
