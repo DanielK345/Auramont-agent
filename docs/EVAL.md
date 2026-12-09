@@ -278,7 +278,70 @@ Bộ 25 câu này quá dễ: hybrid đã đạt 0,92, nên không lộ ra điể
 - **Bật tiêu đề chunk** (`CHUNK_CONTEXT_HEADER_ENABLED=true`, mặc định mới) và **nạp lại mọi tài liệu đã có** bằng `scripts/reindex_documents.py`. Đây là cải thiện lớn nhất đo được ở cả hai đợt.
 - Hybrid nên luôn bật.
 - Rerank bằng model local trên CPU không dùng được trong luồng chat (p95 53,6 s trên 25 câu gốc).
-- **Cohere cần được xem lại.** Trên bộ mới, có tiêu đề, Cohere không đạt quy tắc giữ (MRR −0,053) và làm giảm recall. Quyết định trước đó (giữ Cohere vì recall@5 tăng từ 0,92 lên 1,00) dựa trên bộ 25 câu không tiêu đề và không còn đúng trên dữ liệu mới. Bài học: nếu tắt Cohere thì mất lợi ở `no_project`, `price_range` và `two_step`; nếu giữ thì mất ở câu một dòng ngắn. Đề xuất: đo lại trên tài liệu thật trước khi quyết định, và cân nhắc chỉ rerank khi không có dự án nào được nêu tên (vì đó là chỗ nó có lợi). Cấu hình hiện tại **chưa bị đổi**.
+- **Cohere cần được xem lại.** Trên bộ mới, có tiêu đề, Cohere không đạt quy tắc giữ (MRR −0,053) và làm giảm recall. Quyết định trước đó (giữ Cohere vì recall@5 tăng từ 0,92 lên 1,00) dựa trên bộ 25 câu không tiêu đề và không còn đúng trên dữ liệu mới. Bài học: nếu tắt Cohere thì mất lợi ở `no_project`, `price_range` và `two_step`; nếu giữ thì mất ở câu một dòng ngắn. Đề xuất: đo lại trên tài liệu thật trước khi quyết định, và cân nhắc chỉ rerank khi không có dự án nào được nêu tên (vì đó là chỗ nó có lợi). Cấu hình hiện tại **chưa bị đổi**. Phần "Kết hợp tiêu đề, lọc theo dự án, Cohere và tách câu" bên dưới cho thấy Cohere hết gây hại khi đi sau bộ lọc theo dự án.
+
+## Kết hợp tiêu đề, lọc theo dự án, Cohere và tách câu
+
+Hai kết quả ở trên kéo ngược nhau: tiêu đề chunk giúp câu có nêu dự án nhưng hại câu không nêu, còn Cohere giúp câu không nêu tên nhưng hại câu mà đáp án là một dòng ngắn. [scripts/eval_retrieval_routing.py](../scripts/eval_retrieval_routing.py) đo các cách kết hợp theo **câu hỏi có nêu dự án hay không**, trên hai chỉ mục (có và không tiêu đề, cả hai có `project_id`). Tên dự án được nhận diện như `_scope_resolve` của production: bỏ dấu, nếu không có thì tìm trong lịch sử chat. Báo cáo gốc: [retrieval_routing.md](../eval/results/retrieval_routing.md).
+
+Trong 75 câu có đáp án, 52 câu nêu dự án và 23 câu không nêu.
+
+### Câu hỏi 1: lọc bằng metadata thay vì thêm tên vào chunk
+
+Hybrid, top_k = 5 (recall@5 / complete@5 / MRR):
+
+| Chiến lược | recall@5 | complete@5 | MRR |
+| --- | --- | --- | --- |
+| mở, không tiêu đề (trước đây) | 0,83 | 0,77 | 0,72 |
+| mở, có tiêu đề (hiện tại) | 0,95 | 0,89 | 0,81 |
+| lọc khi nêu đúng 1 dự án, không tiêu đề (production hiện nay) | 0,93 | 0,88 | 0,76 |
+| lọc mọi dự án được nêu (`project_ids`), không tiêu đề | 0,93 | 0,91 | 0,76 |
+| như trên nhưng tách từng dự án rồi xen kẽ kết quả (`split`) | 0,93 | 0,91 | 0,78 |
+| `split` + Cohere **chỉ khi câu không nêu dự án** | 0,96 | 0,92 | 0,85 |
+| `split` + Cohere **cho mọi câu** | **0,99** | **0,93** | **0,88** |
+| (so sánh) mở, có tiêu đề + Cohere cho mọi câu | 0,88 | 0,83 | 0,77 |
+
+MRR dao động khoảng ±0,03 giữa các lần chạy lặp (điểm gần hòa nên thứ hạng đổi theo sai số nhúng), nhất là ở các loại chỉ 5 đến 8 câu. Dựa vào recall và complete thì chắc hơn.
+
+Kết luận:
+
+- **Lọc metadata tốt ngang tiêu đề về độ đầy đủ** (complete@5 0,91 so với 0,89) và không làm nhiễu câu không nêu tên (`no_project` MRR 0,94 so với 0,67). Nhưng thứ hạng trong tài liệu kém hơn tiêu đề (MRR 0,78 so với 0,81 đến 0,83): `paraphrase` 0,59 so với 0,92 và `policy` 0,83 so với 0,95. Phỏng đoán chưa kiểm: tiêu đề còn chứa loại tài liệu ("Bang gia và chinh sach", "Gioi thieu du an"), giúp xếp đúng loại, không chỉ đúng dự án.
+- **Khi đã lọc, tiêu đề không còn đóng góp gì mới**: tiêu đề cộng lọc (0,95 / 0,89 / 0,82) bằng tiêu đề không lọc.
+- **Production hiện chỉ lọc khi câu nêu đúng một dự án.** Câu so sánh nhiều dự án rơi về tìm kiếm mở, dù `_scope_resolve` đã biết các dự án (`resolved_project_ids`). Truyền chúng vào `retrieve(project_ids=...)` nâng `compare` complete@5 từ 0,62 lên 0,88, và `split` giữ cả hai bên không bị một dự án chiếm hết.
+- **Cohere hết gây hại khi đi sau bộ lọc.** Trước đây Cohere hại vì ứng viên đến từ nhiều dự án; sau lọc, nó sắp xếp lại toàn bộ chunk của dự án đó (khoảng 8 chunk, nằm trọn trong 20 ứng viên) nên các câu một dòng ngắn không còn bị đẩy ra: `policy` MRR 0,83 → 0,95, `paraphrase` 0,59 → 0,65. Cohere đọc nội dung gốc, không đọc tiêu đề, nên tiêu đề cũng không giúp gì ở bước này.
+- **Cohere chỉ khi không nêu dự án** (0,96 / 0,92 / 0,85) tốt hơn không dùng, nhưng kém Cohere cho mọi câu, nên không cần định tuyến phức tạp đó.
+
+Cấu hình tốt nhất đo được: **lọc theo mọi dự án được nêu (tách từng dự án khi có từ hai dự án), không tiêu đề, Cohere cho mọi câu.** Nó hơn cấu hình production hiện tại (tiêu đề + tìm mở + Cohere, 0,88 / 0,83 / 0,77) ở cả ba chỉ số.
+
+Điều kiện và rủi ro:
+
+- Cách này phụ thuộc vào việc tài liệu có `project_id` đúng và tên dự án được nhận ra. Trong thí nghiệm bảng alias là hoàn hảo; câu gõ sai như "Beverlly" không nhận ra nên rơi về tìm mở không tiêu đề (`typo` 0,62 so với 0,69 khi có tiêu đề). Tài liệu chưa gán dự án cũng không lọc được.
+- Mẫu nhỏ, và Cohere ở đây không có lần nào rơi về heuristic (timeout 30 s). Với timeout production 1,5 s thì sẽ có.
+
+### Câu hỏi 2: tách câu hỏi nhiều bước (query decomposition)
+
+Chỉ áp dụng cho câu không nêu dự án (câu nêu dự án đã được lọc thẳng). Hai cách:
+
+- **Song song**: mỗi bước truy vấn độc lập rồi xen kẽ kết quả.
+- **Chuỗi phụ thuộc (multi-hop)**: bước 1 tìm dự án (ví dụ "dự án nào có tháp đồng hồ"), lấy dự án của đoạn đứng đầu, rồi bước 2 chỉ tìm trong dự án đó.
+
+| Cách (6 câu `two_step`) | complete@5 | MRR |
+| --- | --- | --- |
+| một truy vấn, không tách | 0,33 | 0,58 |
+| tách song song | 0,50 | 1,00 |
+| **chuỗi phụ thuộc** | **1,00** | **1,00** |
+
+Tách song song chỉ giúp một nửa: bước 2 ("vay 70% ân hạn đến khi nào") không có tên dự án nên lại lấy đoạn của dự án khác. Chuỗi phụ thuộc giải quyết được cả 6 câu vì tên dự án được truyền sang bước sau bằng bộ lọc.
+
+**Lưu ý quan trọng về độ tin cậy.** Khóa Gemini trong `.env` bị từ chối (`API_KEY_INVALID`), nên kế hoạch tách câu **không do LLM sinh ra**. Mình viết tay kế hoạch cho 25 câu không nêu dự án, theo đúng prompt của bộ tách (`PLAN_SYSTEM`) và chỉ dựa vào chữ của câu hỏi: 6 câu `two_step` được tách, 19 câu còn lại giữ một bước. Vì vậy con số trên là **cận trên** cho một bộ tách lý tưởng. Chưa đo được: độ trễ của LLM (thêm một lần gọi cho mỗi câu không nêu dự án), việc LLM tách nhầm câu khoảng giá hoặc câu mô tả, và việc bước 1 chọn sai dự án (ở đây cả 6 câu đều đúng). Cần khóa hợp lệ rồi chạy lại `python scripts/eval_retrieval_routing.py --decompose` sau khi xóa `eval/results/.cache/decompose.json`.
+
+Bộ tách chỉ nên kích hoạt khi câu không nêu dự án, và nên có điều kiện chặn thêm (câu hỏi có hai vế "và", "thì", hoặc hỏi hai thông tin khác loại) để không tốn một lần gọi LLM cho câu đơn giản.
+
+### Việc nên làm theo thứ tự lợi ích
+
+1. Truyền `resolved_project_ids` vào `retrieve(project_ids=...)` khi có từ hai dự án, và tách từng dự án rồi xen kẽ (`split`). Thay đổi nhỏ, lợi rõ ở câu so sánh.
+2. Sau bước 1, tắt `CHUNK_CONTEXT_HEADER_ENABLED` và giữ Cohere cho mọi câu. Đo lại trên tài liệu thật trước khi tắt hẳn, vì tiêu đề vẫn là lưới an toàn khi tài liệu chưa có `project_id` hoặc tên bị gõ sai.
+3. Thêm multi-hop cho câu không nêu dự án có hai vế, sau khi có khóa LLM hợp lệ để đo thật.
 
 ## Hạn chế
 
