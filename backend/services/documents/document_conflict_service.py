@@ -19,7 +19,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from backend.core.config import settings
-from backend.core.gemini_client import generate_json
+from backend.core.llm_router import generate_json
 from backend.models.document import Document
 
 logger = logging.getLogger(__name__)

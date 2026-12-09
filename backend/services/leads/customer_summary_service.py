@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 
 from backend.core.config import settings
 from backend.core.enums import SessionChannel
-from backend.core.gemini_client import generate_json
+from backend.core.llm_router import generate_json
 from backend.models.chat_session import ChatSession
 from backend.models.customer_conversation_summary import CustomerConversationSummary
 from backend.models.message import Message

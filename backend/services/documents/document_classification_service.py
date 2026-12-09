@@ -19,7 +19,8 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validat
 
 from backend.core.config import settings
 from backend.core.enums import DocumentCategory, LegalStatus
-from backend.core.gemini_client import generate_json, is_gemini_quota_error
+from backend.core.gemini_client import is_gemini_quota_error
+from backend.core.llm_router import generate_json
 
 logger = logging.getLogger(__name__)
 

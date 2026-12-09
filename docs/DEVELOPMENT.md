@@ -70,6 +70,36 @@ pytest tests/test_services/test_inventory_service.py -v
 - **API unreachable → raises `InventoryApiError`**, so the pipeline shows "stock cannot be looked up right now". The two cases are kept apart: merging them would report a system failure when the units are simply sold out.
 - A record missing a required field is skipped instead of failing the whole lookup.
 
+## LLM fallback and circuit breaker
+
+Structured generation (answers, Verifier, lead scoring, document classification, conflict judging, customer summaries) goes through `generate_json` in [`backend/core/llm_router.py`](../backend/core/llm_router.py). It tries **OpenAI → Gemini → DeepSeek** (`LLM_PROVIDER_ORDER`) and falls to the next provider when one is failing or its API key is rejected. A provider with an empty key is skipped, so with only `GEMINI_API_KEY` set nothing changes.
+
+Each provider has its own circuit breaker, so a dead provider stops costing a request timeout per call:
+
+| State | Meaning |
+| :--- | :--- |
+| `closed` | Calls go through; consecutive failures are counted. |
+| `open` | The provider is skipped until its cooldown ends. |
+| `half_open` | Cooldown over; one probe call goes through. Success closes the breaker, failure reopens it. |
+
+| Failure | Breaker reaction |
+| :--- | :--- |
+| 401/403, or Gemini's `API key not valid` 400 | Opens **immediately** for `LLM_BREAKER_AUTH_COOLDOWN_SECONDS` (default 600 s): a rejected key does not heal by waiting. |
+| Timeout, connection error, 429, 5xx | Counted; opens after `LLM_BREAKER_FAILURE_THRESHOLD` in a row (default 3) for `LLM_BREAKER_RECOVERY_SECONDS` (default 30 s). |
+| Other 4xx, or output that is not valid JSON for the schema | Falls to the next provider but does **not** touch the breaker: the request was the problem, not the provider. |
+
+Things worth knowing:
+
+- **Embeddings are not routed.** They stay on Gemini, because vectors from another model are not comparable with what Qdrant already holds. An invalid `GEMINI_API_KEY` therefore still breaks retrieval and ingestion even when OpenAI answers the chat.
+- **Latency.** On the live path every provider tried costs up to its timeout (`GENERATE_TIMEOUT_SECONDS`), so one failing call can exceed the 5 s budget; the breaker is what makes the *following* calls fast.
+- **Model names.** `OPENAI_MODEL` and `DEEPSEEK_MODEL` replace the `GEMINI_MODEL_*` setting for those providers. DeepSeek has no schema-constrained mode, so the schema is put in the prompt and the result is validated afterwards.
+- **State is per process** and resets on restart.
+- **Logs.** Look for `llm.circuit.opened`, `llm.circuit.closed`, `llm.provider.failed` and `llm.fallback.used`: `docker compose logs backend | grep llm.`
+
+```bash
+pytest tests/test_core/test_llm_router.py -v
+```
+
 ## Running by hand (dev mode, hot reload)
 
 **Backend (FastAPI)**

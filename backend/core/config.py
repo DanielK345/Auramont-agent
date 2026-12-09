@@ -39,6 +39,24 @@ class Settings(BaseSettings):
     # Free-tier quota is counted per model, so keeping these off the answer model stops a
     # busy chat day from also blocking document ingestion and conflict review.
     gemini_model_background: str = "gemini-3.5-flash-lite"
+    # ---- LLM fallback chain (backend/core/llm_router.py) ----
+    # Text/JSON generation tries these providers in `llm_provider_order`; a provider with no
+    # API key is skipped. Embeddings stay on Gemini: vectors from another model would not be
+    # comparable with what is already indexed in Qdrant.
+    openai_api_key: str = ""
+    openai_base_url: str = "https://api.openai.com/v1"
+    openai_model: str = "gpt-4o-mini"
+    deepseek_api_key: str = ""
+    deepseek_base_url: str = "https://api.deepseek.com"
+    deepseek_model: str = "deepseek-chat"
+    llm_provider_order: str = "openai,gemini,deepseek"
+    # Consecutive provider failures (timeouts, 5xx, 429) before its breaker opens.
+    llm_breaker_failure_threshold: int = Field(default=3, ge=1, le=100)
+    # How long an opened breaker skips the provider before letting one probe call through.
+    llm_breaker_recovery_seconds: float = Field(default=30.0, gt=0, le=3600)
+    # A rejected API key does not heal on its own, so the breaker stays open much longer.
+    llm_breaker_auth_cooldown_seconds: float = Field(default=600.0, gt=0, le=86400)
+
     # Hard ceiling for any Gemini request; live-path calls set tighter per-call limits below.
     gemini_request_timeout_seconds: float = Field(default=30.0, gt=0, le=300)
     # Minimal reasoning budget on the live chat path (answer, verifier, lead scoring).

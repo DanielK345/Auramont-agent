@@ -56,7 +56,7 @@ from backend.ai.intent import needs_inventory as query_needs_inventory
 from backend.core import tracing
 from backend.core.config import get_settings
 from backend.core.enums import DocumentVisibility, MessageEmotion, MessageSender
-from backend.core.gemini_client import generate_json
+from backend.core.llm_router import generate_json
 from backend.models.project import Project
 from backend.repositories.project import all_projects
 from backend.services.chat import (

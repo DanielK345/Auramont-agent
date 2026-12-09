@@ -34,7 +34,7 @@ from enum import StrEnum
 from pydantic import BaseModel, Field, field_validator
 
 from backend.core.config import settings
-from backend.core.gemini_client import generate_json
+from backend.core.llm_router import generate_json
 
 logger = logging.getLogger(__name__)
 

@@ -33,7 +33,7 @@ from pydantic import BaseModel, Field, field_validator
 from backend.ai import intent
 from backend.core.config import settings
 from backend.core.enums import LeadPurpose, LeadTier, LeadUrgency
-from backend.core.gemini_client import generate_json
+from backend.core.llm_router import generate_json
 from backend.services.chat import memory_service, search_criteria
 
 logger = logging.getLogger(__name__)
