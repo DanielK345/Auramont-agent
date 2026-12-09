@@ -159,6 +159,7 @@ def retrieve(
     focus_query: str | None = None,
     project_ids: Iterable[str] | None = None,
     excluded_project_ids: Iterable[str] | None = None,
+    rerank: bool = True,
 ) -> list[dict]:
     """Return retrieved chunks: [{"document_id": int, "title": str, "content": str, "score": float}, ...].
 
@@ -284,7 +285,7 @@ def retrieve(
 
     hits = _points_to_hits(response.points, fused=fused, bm25_only=query_vector is None)
 
-    ranked = _rerank(query, hits, fused=fused, top_k=top_k)
+    ranked = _rerank(query, hits, fused=fused, top_k=top_k, allow_provider=rerank)
     return _select_context(focus_query or query, ranked, top_k=top_k)
 
 
@@ -322,7 +323,9 @@ def retrieve_hops(
     dependent is filtered to the project of step 1's best hit, because its own wording names no
     project ("vay 70% ân hạn đến khi nào" matches every project's loan terms). Independent steps,
     or a first hit whose document is not linked to a project, are searched unfiltered. Results are
-    interleaved so each step keeps its best hits.
+    interleaved so each step keeps its best hits. The first step is not reranked (it only has to
+    name the project, which the fused retrieval score already does), so a two-step question pays for
+    one rerank, not two.
     """
     pools: list[list[dict]] = []
     found_project: str | None = None
@@ -335,6 +338,8 @@ def retrieve_hops(
             top_k,
             project_ids=scope,
             excluded_project_ids=excluded_project_ids,
+            # Step 1 only has to name the project: skip the paid, ~0.7s cross-encoder for it.
+            rerank=index > 0,
         )
         pools.append(hits)
         if index == 0 and hits:
@@ -425,7 +430,14 @@ def warn_if_rerank_misconfigured() -> None:
         )
 
 
-def _rerank(query: str, hits: list[dict], fused: bool = False, top_k: int | None = None) -> list[dict]:
+def _rerank(
+    query: str,
+    hits: list[dict],
+    fused: bool = False,
+    top_k: int | None = None,
+    *,
+    allow_provider: bool = True,
+) -> list[dict]:
     """Re-order candidates, preferring the Cohere cross-encoder when it is enabled.
 
     The cross-encoder scores query+passage jointly, so it replaces both the RRF pass-
@@ -440,8 +452,11 @@ def _rerank(query: str, hits: list[dict], fused: bool = False, top_k: int | None
     - `degraded=True`: rerank is enabled but did not run (missing Cohere key, or the
       provider - Cohere or the local server - failed);
     - neither: rerank is simply off.
+
+    `allow_provider=False` is the caller declining the paid call (the first step of a multi-hop
+    search only has to name a project), which is not a degradation.
     """
-    if not settings.rerank_enabled:
+    if not settings.rerank_enabled or not allow_provider:
         tracing.step("rerank", ranker="heuristic", candidate_count=len(hits), degraded=False)
         return _rerank_heuristic(query, hits, fused=fused)
 

@@ -58,8 +58,10 @@ PLAN_SYSTEM = (
 )
 
 # Words that join two requests in one sentence. Without one the question is almost always a
-# single lookup, so the LLM is not asked.
-_JOINERS = (" thì ", " và ", " rồi ", " sau đó", " đồng thời", " cũng ", ",", ";")
+# single lookup, so the LLM is not asked. A comma is deliberately not one: it is the decimal
+# mark in "2,5 tỷ" and the pause in "Mình có khoảng 5 tỷ, mua được căn nào?", so a budget or
+# price-range question would pass the gate and cost an LLM call to learn it is a single lookup.
+_JOINERS = (" thì ", " và ", " rồi ", " sau đó", " đồng thời")
 
 _cache: "OrderedDict[str, tuple[PlanStep, ...]]" = OrderedDict()
 _cache_lock = threading.Lock()

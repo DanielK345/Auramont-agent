@@ -228,6 +228,100 @@ def decomposed_hits(case: RetrievalCase, query: str, steps: list[PlanStep], *, d
     )
 
 
+# --------------------------------------------------------------------------- latency
+
+
+def _hops_reranking_every_step(steps: list[PlanStep]) -> list[dict]:
+    """`retrieve_hops` as it was before the first step stopped being reranked, for comparison."""
+    pools: list[list[dict]] = []
+    found: str | None = None
+    for index, step in enumerate(steps):
+        scope = [found] if step.depends_on_previous and found else None
+        hits = rag_service.retrieve(step.query, DocumentVisibility.INTERNAL, None, TOP_K, project_ids=scope)
+        pools.append(hits)
+        if index == 0 and hits:
+            found = hits[0].get("project_id")
+    return interleave(pools)
+
+
+def measure_latency(repeats: int, interval: float) -> list[str]:
+    """Time the retrieval stage of the two-step questions with Cohere on, as production would run it.
+
+    Three paths, each as `_retrieve_documents` would take it for a question that names no project:
+    no decomposition (one search), decomposition reranking every step (the earlier behaviour), and
+    decomposition with the first step left unreranked. Cohere keeps the production timeout, so a
+    call that is too slow shows up as a fallback instead of being waited for. Calls are spaced
+    so a trial key (10 calls a minute) never throttles the measurement itself.
+    """
+    cases = [case for case in RETRIEVAL_CASES if case.kind == "two_step"]
+    settings.qdrant_collection = PLAIN
+    settings.rerank_enabled = True
+    settings.rerank_provider = "cohere"
+    ev._spy_on_rerank_trace()
+
+    paths = {
+        "no decomposition (one search, Cohere)": 1,
+        "decomposition, Cohere on every step": 2,
+        "decomposition, first step not reranked": 1,
+    }
+    samples: dict[str, dict[str, list]] = {
+        name: {"total": [], "plan": [], "complete": [], "rr": [], "fallbacks": [], "split": []} for name in paths
+    }
+    for repeat in range(repeats):
+        for case in cases:
+            query = ev._query_of(case)
+            for name, cohere_calls in paths.items():
+                time.sleep(interval * cohere_calls)
+                embeddings.clear_query_embedding_cache()
+                query_planner.clear_cache()
+                ev._rerank_steps.clear()
+                started = time.perf_counter()
+                steps = [PlanStep(query=query)]
+                plan_seconds = 0.0
+                if name != "no decomposition (one search, Cohere)":
+                    steps = query_planner.plan_query(query)
+                    plan_seconds = time.perf_counter() - started
+                if len(steps) >= 2 and name == "decomposition, Cohere on every step":
+                    hits = _hops_reranking_every_step(steps)
+                elif len(steps) >= 2:
+                    hits = rag_service.retrieve_hops(
+                        [(st.query, st.depends_on_previous) for st in steps], DocumentVisibility.INTERNAL, TOP_K
+                    )
+                else:
+                    hits = rag_service.retrieve(query, DocumentVisibility.INTERNAL, top_k=TOP_K)
+                total = time.perf_counter() - started
+                bucket = samples[name]
+                bucket["total"].append(total)
+                bucket["plan"].append(plan_seconds)
+                bucket["fallbacks"].append(sum(1 for step in ev._rerank_steps if step.get("degraded")))
+                bucket["split"].append(len(steps) >= 2)
+                if repeat == 0:
+                    rank = next((i for i, hit in enumerate(hits, 1) if ev._is_relevant(case, hit)), 0)
+                    bucket["complete"].append(ev._is_complete(case, hits))
+                    bucket["rr"].append(1 / rank if rank else 0.0)
+                print(f"  [latency] {name} {case.case_id}: {total:.2f}s", file=sys.stderr, flush=True)
+
+    def pct(values: list[float], q: float) -> float:
+        ordered = sorted(values)
+        return ordered[min(len(ordered) - 1, round(q / 100 * (len(ordered) - 1)))]
+
+    lines = [
+        "**Retrieval-stage latency of the two-step questions, Cohere on (production timeout "
+        f"{settings.cohere_rerank_timeout_seconds}s), {len(cases)} questions x {repeats} runs:**",
+        "",
+        "| Path | p50 (s) | p95 (s) | mean LLM plan (s) | split | complete@5 | MRR | Cohere fell back |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- |",
+    ]
+    for name, bucket in samples.items():
+        lines.append(
+            f"| {name} | {statistics.median(bucket['total']):.2f} | {pct(bucket['total'], 95):.2f} | "
+            f"{statistics.mean(bucket['plan']):.2f} | {sum(bucket['split'])}/{len(bucket['split'])} | "
+            f"{sum(bucket['complete'])}/{len(bucket['complete'])} | {statistics.mean(bucket['rr']):.2f} | "
+            f"{sum(bucket['fallbacks'])} |"
+        )
+    return lines
+
+
 # --------------------------------------------------------------------------- scoring
 
 
@@ -334,6 +428,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--build", action="store_true", help="(re)build both indexes first")
     parser.add_argument("--decompose", action="store_true", help="also run LLM query decomposition (needs an LLM key)")
+    parser.add_argument(
+        "--latency", type=int, default=0, metavar="RUNS", help="also time the two-step questions with Cohere on"
+    )
     parser.add_argument("--cohere-scoped", action="store_true", help="also rerank filtered questions with Cohere")
     parser.add_argument("--cohere-interval", type=float, default=6.5)
     parser.add_argument("--out", type=Path, default=Path("eval/results"))
@@ -476,6 +573,9 @@ def main() -> int:
                 if len(plan) > 1
             )
         )
+
+    if args.latency:
+        notes.append("\n".join(measure_latency(args.latency, args.cohere_interval)))
 
     meta = {
         "when": datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC"),

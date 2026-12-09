@@ -23,6 +23,8 @@ def _fresh_cache():
     [
         (TWO_PART, True),
         ("Dự án nào có bể bơi 50m, và căn 1 phòng ngủ giá bao nhiêu?", True),
+        ("Mình có khoảng 5 tỷ, mua được căn hộ 3 phòng ngủ nào?", False),  # a comma is a pause, not a joiner
+        ("Căn 1 phòng ngủ từ 2,5 đến 3 tỷ", False),  # ...and the decimal mark in a budget
         ("Giá bao nhiêu?", False),  # too short to be two requests
         ("Chủ đầu tư The Palma là ai vậy bạn", False),  # nothing joins two requests
         ("", False),
@@ -241,3 +243,32 @@ def test_empty_hops_fall_back_to_the_plain_search(monkeypatch):
     result = _run_retrieve(monkeypatch, enabled=True)
 
     assert [hit["content"] for hit in result["retrieved_docs"]] == ["plain"]
+
+
+def test_the_first_hop_is_not_reranked_but_later_hops_are(monkeypatch):
+    flags: list[bool] = []
+
+    def fake_retrieve(_query, _visibility, _project_id, _top_k, *, rerank=True, **_kw):
+        flags.append(rerank)
+        return [_hit(len(flags), "the-zurich", f"hit{len(flags)}")]
+
+    monkeypatch.setattr(rag_service, "retrieve", fake_retrieve)
+
+    rag_service.retrieve_hops([("a", False), ("b", True), ("c", True)], DocumentVisibility.INTERNAL)
+
+    assert flags == [False, True, True]
+
+
+def test_a_caller_can_decline_the_paid_rerank(monkeypatch):
+    called = []
+    monkeypatch.setattr(rag_service.settings, "rerank_enabled", True)
+    monkeypatch.setattr(rag_service, "rerank_is_misconfigured", lambda: False)
+    monkeypatch.setattr(rag_service, "_rerank_with_provider", lambda *_a: called.append(1) or None)
+    hits = [{"content": f"c{i}", "score": 1 - i / 10} for i in range(8)]
+
+    declined = rag_service._rerank("q", hits, fused=True, top_k=5, allow_provider=False)
+    assert called == []
+    assert [h["content"] for h in declined] == [h["content"] for h in hits]
+
+    rag_service._rerank("q", hits, fused=True, top_k=5)
+    assert called == [1]

@@ -341,11 +341,22 @@ Tách song song chỉ giúp một nửa: bước 2 ("vay 70% ân hạn đến kh
 
 **Chi phí.**
 
-- Mỗi lần lập kế hoạch tốn p50 1,16 s, p95 1,90 s (82 lần gọi). Bước 2 phải đợi bước 1 nên không chạy song song được, và mỗi bước đều qua Cohere. Một câu được tách vì thế tốn thêm khoảng 2 đến 3 s, vượt phần ngân sách 2,5 s dành cho retrieval trong 5 s của chat.
-- Cổng `needs_planning` (câu đủ dài và có từ nối "thì", "và", "rồi", dấu phẩy...) chỉ cho qua 5/6 câu `two_step` nhưng cũng cho qua 2/7 câu `price_range` và 2/7 câu không có đáp án, tức khoảng 4 trong 9 lần gọi LLM là thừa. Câu `ts-masterise-2br-price` ("Dự án của Masterise Homes có căn 2PN giá bao nhiêu?") không có từ nối nên bị cổng chặn, nhưng vẫn đủ nhờ tìm thường.
+- Mỗi lần lập kế hoạch tốn p50 1,16 s, p95 1,90 s (82 lần gọi). Bước 2 phải đợi bước 1 nên không chạy song song được.
+- **Cổng `needs_planning`** (câu đủ dài và có từ nối " thì ", " và ", " rồi ", " sau đó", " đồng thời"). Bản đầu còn tính dấu phẩy và dấu chấm phẩy, nhưng dấu phẩy là dấu thập phân trong "2,5 tỷ" và chỉ là chỗ ngắt trong "Mình có khoảng 5 tỷ, mua được căn nào?", nên câu khoảng giá bị gọi LLM oan. Sau khi bỏ, số câu qua cổng theo loại (82 câu, không tốn LLM): `price_range` **0/7** (trước 2/7), câu không có đáp án 1/7 (trước 2/7), `two_step` 5/6, `typo` 0/7, `no_project` 0/8. Trong số câu mà production thật sự gọi cổng (không nêu dự án), chỉ còn 1 lần gọi LLM thừa. Câu `ts-masterise-2br-price` ("Dự án của Masterise Homes có căn 2PN giá bao nhiêu?") không có từ nối nên bị cổng chặn, nhưng vẫn đủ nhờ tìm thường.
+- **Bước đầu không qua Cohere.** Bước 1 chỉ cần tên dự án để lọc bước 2, nên `retrieve_hops` gọi `retrieve(..., rerank=False)` cho nó (xếp hạng bằng heuristic, không tính là lỗi Cohere). Chỉ các bước sau, đã lọc theo dự án nên chỉ rerank khoảng 8 đoạn, mới qua Cohere.
+
+Độ trễ của giai đoạn retrieval trên 6 câu `two_step` (mỗi câu chạy 2 lần, Cohere bật với timeout 1,5 s của production, giãn cách để key trial không bị giới hạn; báo cáo gốc: [retrieval_latency.md](../eval/results/retrieval_latency.md)):
+
+| Đường đi | p50 (s) | p95 (s) | LLM lập kế hoạch (s) | complete@5 | MRR | Cohere lỗi |
+| --- | --- | --- | --- | --- | --- | --- |
+| một lần tìm, có Cohere (không tách) | 0,66 | 0,88 | 0 | 3/6 | 1,00 | 0 |
+| tách, Cohere ở mọi bước (cách cũ) | 2,73 | 3,18 | 1,42 | 6/6 | 1,00 | 0 |
+| **tách, bước đầu không qua Cohere** | **1,94** | **2,62** | 1,25 | 6/6 | 0,89 | 0 |
+
+Bỏ Cohere ở bước đầu giảm khoảng 0,8 s ở p50 (2,73 → 1,94 s) và 0,6 s ở p95, không mất complete@5. Đổi lại MRR giảm 1,00 → 0,89 (một câu trong 6 có đoạn đúng tụt hạng, mẫu quá nhỏ để kết luận chắc). Phần còn lại của chi phí là lần gọi LLM (khoảng 1,3 s); một câu hai bước vẫn tốn thêm khoảng 1,3 s so với tìm thường, và p95 2,6 s vẫn vượt ngân sách 2,5 s của retrieval trong 5 s của chat một chút. Chỉ 10/12 lượt được tách (một câu bị cổng chặn). Câu không được tách không tốn thêm gì, vì cổng chạy trước khi gọi LLM.
 - Chỉ 6 câu `two_step` trên 82: không biết tỷ lệ câu hai bước trong lưu lượng thật, nên chưa biết lợi có bù được chi phí không.
 
-Vì thế `QUERY_DECOMPOSITION_ENABLED` **mặc định tắt**. Bật bằng biến môi trường hoặc trong trang admin (nhóm "Tách câu hỏi nhiều bước"; timeout mặc định 3 s). Khi LLM lỗi, hết quota hoặc trả kế hoạch không dùng được, câu hỏi được tìm như bình thường.
+Vì thế `QUERY_DECOMPOSITION_ENABLED` **mặc định tắt** (chi phí đã giảm, nhưng chưa có số liệu lưu lượng thật để quyết định bật). Bật bằng biến môi trường hoặc trong trang admin (nhóm "Tách câu hỏi nhiều bước"; timeout mặc định 3 s). Khi LLM lỗi, hết quota hoặc trả kế hoạch không dùng được, câu hỏi được tìm như bình thường.
 
 ### Đã áp dụng vào production
 
@@ -358,7 +369,7 @@ Vì thế `QUERY_DECOMPOSITION_ENABLED` **mặc định tắt**. Bật bằng bi
 
 ### Còn lại
 
-- Quyết định có bật tách câu hỏi hay không, sau khi biết tỷ lệ câu hai bước trong lưu lượng thật và đo độ trễ thật. Nếu bật, nên giảm chi phí: bỏ Cohere ở bước đầu, hoặc thắt chặt cổng để câu khoảng giá không bị gọi LLM.
+- Quyết định có bật tách câu hỏi hay không, sau khi biết tỷ lệ câu hai bước trong lưu lượng thật. Hai việc giảm chi phí (bỏ Cohere ở bước đầu, siết cổng để câu khoảng giá không gọi LLM) đã làm; còn lại là lần gọi LLM khoảng 1,3 s.
 - Đo lại cấu hình mới (lọc + Cohere, không tiêu đề) trên tài liệu thật, và với timeout Cohere 1,5 s của production.
 
 ## Hạn chế
