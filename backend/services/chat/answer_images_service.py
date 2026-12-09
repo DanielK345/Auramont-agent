@@ -1,13 +1,16 @@
 """Image tool: attach the project photos that illustrate an answer.
 
-Two routes with opposite postures. **Requested** ("cho xem mặt bằng") returns every
-matching photo uncapped and falls back to the whole gallery — refusing someone who asked
-to see something is the worse failure. **Automatic** (photos riding along an answer nobody
-asked to illustrate) is capped at `_AUTO_ATTACH_MAX_IMAGES` and returns nothing on no
-match — an unasked-for photo of the wrong thing is worse than no photo.
+Two routes with opposite postures. **Requested** ("cho xem mặt bằng") returns every photo
+that matches what was asked - project, tower, unit type, photo type - uncapped. When nothing
+matches it does not dump the gallery: it offers the nearest few photos (the project's
+establishing shots, or the same topic without the tower) marked `match="nearest"` so the answer
+says plainly that they are not what was asked for. **Automatic** (photos riding along an answer
+nobody asked to illustrate) is capped at `_AUTO_ATTACH_MAX_IMAGES` and returns nothing on no
+match - an unasked-for photo of the wrong thing is worse than no photo.
 
 Both require the project to be named and the filename to carry the topic, which is what
-makes per-image relevance possible instead of dumping the gallery.
+makes per-image relevance possible instead of dumping the gallery. Every photo carries a
+`caption` built from its project and what its filename says it shows.
 """
 
 import logging
@@ -154,14 +157,13 @@ def collect_images(db: Session, query: str, answer: str, project_id: str | None 
             return []
 
         normalized_query = fold_for_matching(query)
+        match = "exact"
         if wants_images(query):
-            selected = _filter_by_topic(gallery, normalized_query, known_towers)
+            selected, match = _requested_images(gallery, normalized_query, known_towers)
         else:
             selected = _auto_attach_images(gallery, normalized_query, known_towers)
 
-        return [
-            {"url": public_gallery_url(url), "project_id": project.id, "project_name": project.name} for url in selected
-        ]
+        return [_image_entry(url, project.id, project.name, match) for url in selected]
     except Exception:
         logger.exception(
             "Could not resolve answer images; answering without them.",
@@ -270,9 +272,7 @@ def _images_from_category(db: Session, normalized_query: str) -> list[dict]:
             continue
 
         picked = _auto_attach_images(gallery, normalized_query, [])[:_IMAGES_PER_CATEGORY_PROJECT]
-        results.extend(
-            {"url": public_gallery_url(url), "project_id": project.id, "project_name": project.name} for url in picked
-        )
+        results.extend(_image_entry(url, project.id, project.name, "exact") for url in picked)
     return results
 
 
@@ -622,26 +622,106 @@ def select_listing_amenities(project: Project, max_amenities: int = 4) -> list[s
     return names[:max_amenities]
 
 
-def _filter_by_topic(gallery: list[str], normalized_query: str, known_towers: list[str] | None = None) -> list[str]:
-    """Narrow the gallery to the topic the question named.
+def _requested_images(
+    gallery: list[str], normalized_query: str, known_towers: list[str] | None = None
+) -> tuple[list[str], str]:
+    """Photos for a question that asked to see something, and whether they match it.
 
-    Falls back to the whole gallery when the question named no topic, or one the catalogue
-    has no picture of: returning nothing to someone who asked to see something is worse.
+    Returns `(urls, "exact")` for photos matching everything named. When the catalogue has none
+    it returns the nearest few as `(urls, "nearest")` - never the whole gallery - and callers
+    say so. `([], "exact")` means there is nothing worth offering.
     """
-    exact_tower_tokens = _tower_tokens(normalized_query, known_towers)
-    if exact_tower_tokens:
-        return [url for url in gallery if any(token in _normalize_filename(url) for token in exact_tower_tokens)]
+    tower_tokens = _tower_tokens(normalized_query, known_towers)
+    if tower_tokens:
+        exact = [url for url in gallery if any(token in _normalize_filename(url) for token in tower_tokens)]
+        if exact:
+            return exact, "exact"
+        # Same topic, whichever tower: closer than an unrelated shot, but not what was asked.
+        subject = _matching(gallery, _subject_tokens(normalized_query))
+        return _nearest(gallery, subject)
 
     view_match = _filter_view_images(gallery, normalized_query)
     if view_match is not None:
-        return view_match
+        return (view_match, "exact") if view_match else _nearest(gallery, [])
 
-    tokens = _wanted_tokens(normalized_query)
-    if not tokens:
-        return gallery
+    subject_tokens = _subject_tokens(normalized_query)
+    unit_tokens = _unit_type_tokens(normalized_query)
+    if unit_tokens:
+        # A named unit type must be in the filename itself ("2pn" never matches "2pn+1"); the
+        # same topic for other unit types is only the nearest, not what was asked.
+        exact = [url for url in gallery if _matches_any_filename_token(_normalize_filename(url), unit_tokens)]
+        if exact:
+            return exact, "exact"
+        return _nearest(gallery, _matching(gallery, subject_tokens))
 
-    matched = [url for url in gallery if any(token in _normalize_filename(url) for token in tokens)]
-    return matched or gallery
+    if not subject_tokens:
+        overview = _matching(gallery, list(_OVERVIEW_TOKENS))
+        return (overview, "exact") if overview else _nearest(gallery, [])
+
+    matched = _matching(gallery, subject_tokens)
+    return (matched, "exact") if matched else _nearest(gallery, [])
+
+
+def _matching(gallery: list[str], tokens: list[str]) -> list[str]:
+    return [url for url in gallery if any(token in _normalize_filename(url) for token in tokens)] if tokens else []
+
+
+def _nearest(gallery: list[str], preferred: list[str]) -> tuple[list[str], str]:
+    """The few photos to offer when nothing matched: same-topic ones first, else the
+    establishing shots, else the first of the gallery."""
+    pool = preferred or _matching(gallery, list(_OVERVIEW_TOKENS)) or gallery
+    return pool[:_AUTO_ATTACH_MAX_IMAGES], "nearest"
+
+
+_CAPTION_LABELS: tuple[tuple[tuple[str, ...], str], ...] = (
+    (("mat-bang", "matbang"), "Mặt bằng"),
+    (("phoi-canh", "tong-the", "toan-canh", "3d-", "mat-ngoai"), "Phối cảnh tổng thể"),
+    (("be-boi", "ho-boi"), "Bể bơi"),
+    (("tien-ich", "tienich"), "Tiện ích"),
+    (("phong-tap", "gym"), "Phòng tập"),
+    (("cong-vien", "canh-quan"), "Công viên, cảnh quan"),
+    (("view-", "tam-nhin", "huong-nhin"), "View"),
+    (("noi-that", "noithat"), "Nội thất"),
+    (("vi-tri", "ket-noi", "lien-ket", "vitri"), "Vị trí, kết nối"),
+    (("hinh-anh-thuc-te",), "Ảnh thực tế"),
+    (("biet-thu", "bietthu"), "Biệt thự"),
+    (("shop", "thuong-mai"), "Shophouse"),
+    (("can-ho", "chung-cu"), "Căn hộ"),
+)
+
+
+def _image_caption(url: str, project_name: str) -> str:
+    """ "The Palma - Mặt bằng, tòa S1.07, tầng 5": project plus what the filename says it shows.
+
+    Labels come from filename tokens only, so a caption never claims more than the filename
+    does - a photo with no recognisable token is captioned with just the project.
+    """
+    name = _normalize_filename(url)
+    parts = [project_name]
+    label = next((label for tokens, label in _CAPTION_LABELS if any(token in name for token in tokens)), None)
+    details = [label] if label else []
+    tower = re.search(r"toa-([a-z]{1,5}\d+(?:-\d+)?)", name)
+    if tower:
+        details.append("tòa " + tower.group(1).replace("-", ".").upper())
+    floor = re.search(r"tang-(\d+)", name)
+    if floor:
+        details.append("tầng " + floor.group(1))
+    bedrooms = re.search(r"(?<![a-z0-9])(\d)-?(?:pn|phong-ngu|ngu)(?![a-z0-9])", name)
+    if bedrooms:
+        details.append(bedrooms.group(1) + "PN")
+    if details:
+        parts.append(", ".join(details))
+    return " - ".join(part for part in parts if part)
+
+
+def _image_entry(url: str, project_id: str, project_name: str, match: str) -> dict:
+    return {
+        "url": public_gallery_url(url),
+        "project_id": project_id,
+        "project_name": project_name,
+        "caption": _image_caption(url, project_name),
+        "match": match,
+    }
 
 
 def _auto_attach_images(gallery: list[str], normalized_query: str, known_towers: list[str] | None = None) -> list[str]:

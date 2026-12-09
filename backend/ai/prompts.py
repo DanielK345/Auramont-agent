@@ -774,7 +774,15 @@ def _image_sections(*, images: list[dict] | None, is_public: bool, query: str) -
     never how the prompt is ordered, so it reads better beside its own rules.
     """
     parts: list[str] = []
-    if images:
+    if images and all(image.get("match") == "nearest" for image in images):
+        captions = "; ".join(str(image.get("caption") or image.get("project_name") or "") for image in images)
+        parts.append(
+            "ẢNH GẦN NHẤT: catalogue KHÔNG có ảnh đúng yêu cầu. Các ảnh đang hiển thị ngay dưới câu "
+            f"trả lời chỉ là ảnh gần nhất ({captions}). KHÔNG khẳng định đó là ảnh người hỏi đã yêu cầu "
+            "và không mô tả từng ảnh. Hệ thống tự thêm ghi chú về điều này, nên phần chữ chỉ tóm tắt "
+            "2-3 câu về hạng mục được hỏi dựa trên ngữ cảnh."
+        )
+    elif images:
         project_name = images[0].get("project_name") or "dự án"
         who = "khách hàng" if is_public else "Sale"
         shared_rule = (

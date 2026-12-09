@@ -23,8 +23,13 @@ _IMAGE_DENIAL_MARKERS = (
 )
 
 
+def _only_nearest(images: list[dict]) -> bool:
+    return bool(images) and all(image.get("match") == "nearest" for image in images)
+
+
 def drop_image_denials(answer: str, images: list[dict]) -> str:
-    if not images:
+    # Nearest-match photos are not what was asked for, so "no exact photo" is the truth there.
+    if not images or _only_nearest(images):
         return answer
 
     kept = [
@@ -109,3 +114,16 @@ def correct_unit_count(answer: str, unit_count: int) -> str:
         return f"{match.group('cue')}{unit_count}{match.group('tail')}"
 
     return _UNIT_COUNT_PATTERN.sub(replace, answer, count=1)
+
+
+def append_nearest_image_note(answer: str, images: list[dict]) -> str:
+    """Say so when the photos under an answer are only the nearest ones, not what was asked.
+
+    Added in code rather than left to the model, so the customer is never shown a floor plan of
+    another tower, or an establishing shot, as if it answered the request.
+    """
+    if not _only_nearest(images):
+        return answer
+    captions = "; ".join(str(image.get("caption") or image.get("project_name") or "") for image in images)
+    note = f"Hiện chưa có ảnh đúng yêu cầu của bạn. Mình gửi kèm ảnh gần nhất: {captions}."
+    return answer.rstrip() + chr(10) * 2 + note if answer.strip() else note

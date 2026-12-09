@@ -45,7 +45,11 @@ export function AnswerImageStrip({ images }: Props) {
 
   return (
     <div className="answer-images">
-      <span className="answer-images-label">Hình ảnh {visible[0].project_name}</span>
+      <span className="answer-images-label">
+        {visible.every((image) => image.match === "nearest")
+          ? `Ảnh gần nhất - ${visible[0].project_name}`
+          : `Hình ảnh ${visible[0].project_name}`}
+      </span>
 
       <div className="listing-carousel-viewport">
         <div className={`answer-images-track ${single ? "answer-images-track--single" : ""}`} ref={trackRef}>
@@ -64,6 +68,7 @@ export function AnswerImageStrip({ images }: Props) {
                 decoding="async"
                 onError={() => setBroken((prev) => new Set(prev).add(image.url))}
               />
+              {image.caption && <span className="answer-image-caption">{image.caption}</span>}
             </button>
           ))}
         </div>
@@ -114,7 +119,7 @@ export function AnswerImageStrip({ images }: Props) {
           // The click handler sits on the backdrop and the image stops propagation, so
           // clicking outside the photo closes it while clicking the photo itself does not.
           <div className="image-lightbox" onClick={() => setZoomed(null)} role="presentation">
-            <img src={zoomed.url} alt={zoomed.project_name} onClick={(e) => e.stopPropagation()} />
+            <img src={zoomed.url} alt={zoomed.caption ?? zoomed.project_name} onClick={(e) => e.stopPropagation()} />
           </div>,
           document.body,
         )}

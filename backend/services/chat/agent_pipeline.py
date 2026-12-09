@@ -37,6 +37,7 @@ from sqlalchemy.orm import Session
 
 from backend.ai import guardrails, prompts
 from backend.ai.answer_cleanup import (
+    append_nearest_image_note,
     correct_unit_count,
     drop_false_image_confirmations,
     drop_image_denials,
@@ -870,6 +871,7 @@ def _generate(state: PipelineState) -> dict[str, Any]:
 
     answer = drop_image_denials(answer, state.get("images") or [])
     answer = drop_false_image_confirmations(answer, state.get("images") or [])
+    answer = append_nearest_image_note(answer, state.get("images") or [])
     answer = correct_unit_count(answer, len(listings))
 
     tracing.step(

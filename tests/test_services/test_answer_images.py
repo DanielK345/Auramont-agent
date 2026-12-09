@@ -330,12 +330,107 @@ def test_requested_photos_are_not_capped():
     assert all("tien-ich" in url for url in _urls(images))
 
 
-def test_requested_photos_fall_back_to_the_whole_gallery():
-    """Refusing someone who explicitly asked to see something is the worse failure, so an
-    unmatched topic still returns the project's photos."""
+def test_requested_photos_with_no_match_offer_the_nearest_not_the_whole_gallery():
+    """Nothing in this gallery shows interiors. The customer is offered a few establishing
+    shots marked as nearest - not all six photos, which would pass off pool and tennis
+    court shots as an answer about furniture."""
     images = answer_images_service.collect_images(_FakeDb(), "cho xem hình ảnh nội thất The Palma", "")
 
-    assert _urls(images) == GALLERY
+    assert _urls(images) == ["https://cdn/p/the-palma/phoi-canh-tong-the.jpg"]
+    assert {image["match"] for image in images} == {"nearest"}
+
+
+def test_exact_matches_are_marked_exact_and_captioned():
+    images = answer_images_service.collect_images(_FakeDb(), "cho xem mặt bằng The Palma", "")
+
+    assert images[0]["match"] == "exact"
+    assert images[0]["caption"] == "The Palma - Mặt bằng, tầng 5"
+
+
+def test_every_photo_carries_a_caption_naming_its_project():
+    images = answer_images_service.collect_images(_FakeDb(), "cho xem hình ảnh tiện ích The Palma", "")
+
+    assert len(images) == 4
+    assert all(image["caption"].startswith("The Palma - ") for image in images)
+    assert images[0]["caption"] == "The Palma - Bể bơi"
+
+
+def test_a_named_tower_without_photos_gets_the_same_topic_marked_nearest():
+    """P9 has no floor plan: the other towers' plans are offered as nearest, never as P9's,
+    and never every photo of the project."""
+    project = _FakePavilionProject()
+    project.details = {
+        "project": {"overview": {"towers": ["P1", "P2", "P3", "P4", "P9"]}},
+        "images": {"gallery": PAVILION_GALLERY},
+    }
+
+    images = answer_images_service.collect_images(_FakeDb(project), "cho xem mặt bằng tòa P9 The Pavilion", "")
+
+    assert images
+    assert {image["match"] for image in images} == {"nearest"}
+    assert all("mat-bang" in url for url in _urls(images))
+    assert len(images) <= _AUTO_ATTACH_MAX_IMAGES
+
+
+def test_a_named_tower_with_photos_gets_only_that_tower():
+    project = _FakePavilionProject()
+    project.details = {
+        "project": {"overview": {"towers": ["P1", "P2", "P3", "P4"]}},
+        "images": {"gallery": PAVILION_GALLERY},
+    }
+
+    images = answer_images_service.collect_images(_FakeDb(project), "cho xem mặt bằng tòa P2 The Pavilion", "")
+
+    assert _urls(images) == ["https://cdn/p/the-pavilion/mat-bang-toa-p2.jpg"]
+    assert images[0]["match"] == "exact"
+    assert images[0]["caption"] == "The Pavilion - Mặt bằng, tòa P2"
+
+
+def test_a_bedroom_count_without_its_own_photo_falls_back_to_the_topic_as_nearest():
+    gallery = ["https://cdn/p/x/mat-bang-tang-5.jpg", "https://cdn/p/x/phoi-canh-tong-the.jpg"]
+
+    selected, match = answer_images_service._requested_images(gallery, "cho xem mat bang can 3pn", [])
+
+    assert match == "nearest"
+    assert selected == ["https://cdn/p/x/mat-bang-tang-5.jpg"]
+
+
+def test_the_nearest_note_is_added_in_code_and_only_for_nearest_photos():
+    from backend.ai.answer_cleanup import append_nearest_image_note
+
+    nearest = [{"caption": "The Pavilion - Mặt bằng, tòa P1", "match": "nearest"}]
+    exact = [{"caption": "The Pavilion - Mặt bằng, tòa P2", "match": "exact"}]
+
+    noted = append_nearest_image_note("Đây là mặt bằng.", nearest)
+
+    assert "chưa có ảnh đúng yêu cầu" in noted
+    assert "The Pavilion - Mặt bằng, tòa P1" in noted
+    assert append_nearest_image_note("Đây là mặt bằng.", exact) == "Đây là mặt bằng."
+    assert append_nearest_image_note("Đây là mặt bằng.", []) == "Đây là mặt bằng."
+
+
+def test_saying_there_is_no_exact_photo_is_not_stripped_when_the_photos_are_nearest():
+    from backend.ai.answer_cleanup import drop_image_denials
+
+    answer = "Hiện chưa có ảnh mặt bằng tòa P9."
+
+    assert drop_image_denials(answer, [{"match": "nearest"}]) == answer
+    assert drop_image_denials(answer, [{"match": "exact"}]) != answer
+
+
+def test_prompt_tells_the_model_the_photos_are_only_the_nearest():
+    from backend.ai import prompts
+
+    text = " ".join(
+        prompts._image_sections(
+            images=[{"project_name": "The Pavilion", "caption": "The Pavilion - Mặt bằng, tòa P1", "match": "nearest"}],
+            is_public=True,
+            query="cho xem mặt bằng tòa P9",
+        )
+    )
+
+    assert "KHÔNG có ảnh đúng yêu cầu" in text
+    assert "ĐANG hiển thị" not in text
 
 
 def test_floor_plan_request_still_narrows_to_floor_plans():

@@ -2127,6 +2127,14 @@
   display: block;
 }
 
+.answer-image-caption {
+  display: block;
+  padding: 6px 8px;
+  font-size: 0.75rem;
+  text-align: left;
+  color: var(--text-2);
+}
+
 /* ── Property listing carousel (CustomerChatPage.tsx / PropertyListingCarousel.tsx) —
    one recommended unit at a time, same card language as .project-card (catalogue browse
    pages) so a card inside the chat reads as the same kind of object, just narrower. ── */

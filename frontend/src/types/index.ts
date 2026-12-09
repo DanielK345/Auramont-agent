@@ -55,6 +55,10 @@ export interface AnswerImage {
   url: string;
   project_id: string;
   project_name: string;
+  /** Short description of what the photo shows, e.g. "The Palma - Mặt bằng, tầng 5". */
+  caption?: string;
+  /** "nearest" = the catalogue has no photo of exactly what was asked; this is the closest. */
+  match?: "exact" | "nearest";
 }
 
 /** One recommended unit, rendered as its own card (with paging arrows between cards)
