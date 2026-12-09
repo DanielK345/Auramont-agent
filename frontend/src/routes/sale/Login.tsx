@@ -21,7 +21,7 @@ function decodeRoleFromToken(accessToken: string): UserRole {
   return payload.role;
 }
 
-// Shared internal login screen; routes to SALE or ADMIN flow after authentication.
+// Shared login screen for every account type; the role in the token decides where to go next.
 export function Login() {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -45,7 +45,8 @@ export function Login() {
       const result = await api.postUrlEncoded<TokenResponse>("/auth/login", body);
       const role = decodeRoleFromToken(result.access_token);
       login(result.access_token, result.refresh_token, role, username.trim());
-      navigate("/home", { replace: true });
+      // A returning customer wants their conversation back; staff land on their dashboard.
+      navigate(role === "customer" ? "/chat" : "/home", { replace: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Đăng nhập thất bại");
     } finally {
@@ -69,18 +70,18 @@ export function Login() {
         </div>
 
         <h1 className="login-title">Đăng nhập</h1>
-        <p className="login-subtitle">Dùng tài khoản nội bộ Sale hoặc Admin để tiếp tục.</p>
+        <p className="login-subtitle">Đăng nhập để tiếp tục. Khách hàng dùng email đã đăng ký, nhân viên dùng tên đăng nhập.</p>
 
         <form className="login-form" onSubmit={handleSubmit} noValidate>
           <div className="login-field">
             <label className="login-label" htmlFor="username">
-              Tên đăng nhập
+              Email hoặc tên đăng nhập
             </label>
             <input
               id="username"
               type="text"
               className="login-input"
-              placeholder="admin"
+              placeholder="ten@example.com"
               value={username}
               onChange={(e) => setUsername(e.target.value)}
               autoComplete="username"
@@ -133,9 +134,8 @@ export function Login() {
           </button>
         </form>
 
-        <p className="login-hint">Hệ thống tự chuyển tới màn hình phù hợp theo vai trò tài khoản.</p>
         <p className="login-hint">
-          Là khách hàng, chưa có tài khoản? <Link to="/register">Đăng ký ngay</Link>
+          Chưa có tài khoản? <Link to="/register">Đăng ký</Link>
         </p>
       </div>
     </div>
