@@ -90,7 +90,9 @@ services:
       retries: 5
 
   minio:
-    image: minio/minio:latest
+    # MinIO no longer publishes free images (minio/minio and quay.io/minio/minio are gone);
+    # pgsty/minio is a maintained community fork built the same way (same entrypoint, includes curl).
+    image: pgsty/minio:RELEASE.2026-08-04T00-00-00Z
     container_name: ai20k_minio
     command: server /data --console-address ":9001"
     ports:
