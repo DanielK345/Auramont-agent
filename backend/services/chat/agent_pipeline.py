@@ -82,7 +82,7 @@ from backend.services.chat.inventory_service import (
     has_exact_project_mapping,
     lookup_inventory,
 )
-from backend.services.chat.rag_service import RetrievalError, retrieve
+from backend.services.chat.rag_service import SPLIT_MAX_PROJECTS, RetrievalError, retrieve, retrieve_per_project
 from backend.utils.text import strip_diacritics, strip_markdown
 
 logger = logging.getLogger(__name__)
@@ -415,6 +415,58 @@ def _retrieval_query(query: str, history: list[dict] | None) -> str:
     return f"{' '.join(parts)} {query}" if parts else query
 
 
+def _retrieve_documents(
+    state: PipelineState,
+    retrieval_query: str,
+    query: str,
+    clearance: DocumentVisibility,
+    project_id: str | None,
+) -> list[dict]:
+    """Search the documents, scoped to the project(s) the question names.
+
+    One named project is a plain filtered search. Two or more (a comparison) are searched one
+    project at a time and interleaved, so neither side can be crowded out; beyond
+    `SPLIT_MAX_PROJECTS` a single search filtered to all of them keeps the cost bounded. Filtering
+    only matches chunks whose document is linked to a project, so when it finds nothing the
+    question is searched unfiltered rather than answered from an empty result.
+    """
+    db = state.get("db")
+    excluded = state.get("excluded_project_ids") or None
+    resolved = list(state.get("resolved_project_ids") or [])
+
+    if project_id is None and len(resolved) >= 2:
+        scopes = [_rag_project_scope_ids(db, named) or [named] for named in resolved]
+        if len(scopes) <= SPLIT_MAX_PROJECTS:
+            hits = retrieve_per_project(
+                retrieval_query, clearance, scopes, RETRIEVAL_TOP_K, focus_query=query, excluded_project_ids=excluded
+            )
+        else:
+            hits = retrieve(
+                retrieval_query,
+                clearance,
+                None,
+                RETRIEVAL_TOP_K,
+                focus_query=query,
+                project_ids=list(dict.fromkeys(scoped for scope in scopes for scoped in scope)),
+                excluded_project_ids=excluded,
+            )
+        tracing.step(
+            "retrieve.multi_project", projects=resolved, hits=len(hits), split=len(scopes) <= SPLIT_MAX_PROJECTS
+        )
+        if hits:
+            return hits
+
+    return retrieve(
+        retrieval_query,
+        clearance,
+        project_id,
+        RETRIEVAL_TOP_K,
+        focus_query=query,
+        project_ids=_rag_project_scope_ids(db, state.get("project_id")),
+        excluded_project_ids=excluded,
+    )
+
+
 def _retrieve(state: PipelineState) -> dict[str, Any]:
     """Pull context from Qdrant and decide whether the inventory API is needed.
 
@@ -460,15 +512,7 @@ def _retrieve(state: PipelineState) -> dict[str, Any]:
     if needs_document_retrieval:
         started = time.perf_counter()
         try:
-            hits = retrieve(
-                retrieval_query,
-                clearance,
-                project_id,
-                RETRIEVAL_TOP_K,
-                focus_query=query,
-                project_ids=_rag_project_scope_ids(state.get("db"), state.get("project_id")),
-                excluded_project_ids=state.get("excluded_project_ids") or None,
-            )
+            hits = _retrieve_documents(state, retrieval_query, query, clearance, project_id)
         except RetrievalError:
             logger.exception(
                 "Qdrant retrieval failed.",

@@ -221,8 +221,9 @@ GROUPS: tuple[GroupSpec, ...] = (
     GroupSpec(
         "chunk_context",
         "Tiêu đề ngữ cảnh cho chunk",
-        "Gắn tên tài liệu và tên phân khu vào đầu mỗi chunk khi tạo embedding và BM25, để chunk giữa tài liệu "
-        "vẫn biết mình thuộc dự án nào. Đổi tùy chọn này cần nạp lại (reindex) tài liệu đã có.",
+        "Gắn tên tài liệu và tên phân khu vào đầu mỗi chunk khi tạo embedding và BM25. Mặc định tắt vì câu hỏi "
+        "nêu dự án đã được lọc theo project_id; bật khi tài liệu chưa gắn với dự án nào. Đổi tùy chọn này cần "
+        "nạp lại (reindex) tài liệu đã có.",
         (
             FieldSpec(
                 "chunk_context_header_enabled",

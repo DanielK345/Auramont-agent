@@ -275,7 +275,7 @@ Bộ 25 câu này quá dễ: hybrid đã đạt 0,92, nên không lộ ra điể
 
 ### Hệ quả cho cấu hình
 
-- **Bật tiêu đề chunk** (`CHUNK_CONTEXT_HEADER_ENABLED=true`, mặc định mới) và **nạp lại mọi tài liệu đã có** bằng `scripts/reindex_documents.py`. Đây là cải thiện lớn nhất đo được ở cả hai đợt.
+- **Tiêu đề chunk** (`CHUNK_CONTEXT_HEADER_ENABLED`) là cải thiện lớn nhất khi chưa có bộ lọc theo dự án. Sau phần "Kết hợp tiêu đề, lọc theo dự án..." bên dưới, mặc định đã chuyển sang **tắt** và dùng bộ lọc `project_id`; tùy chọn vẫn còn cho collection có tài liệu chưa gắn dự án (đổi thì chạy `scripts/reindex_documents.py`).
 - Hybrid nên luôn bật.
 - Rerank bằng model local trên CPU không dùng được trong luồng chat (p95 53,6 s trên 25 câu gốc).
 - **Cohere cần được xem lại.** Trên bộ mới, có tiêu đề, Cohere không đạt quy tắc giữ (MRR −0,053) và làm giảm recall. Quyết định trước đó (giữ Cohere vì recall@5 tăng từ 0,92 lên 1,00) dựa trên bộ 25 câu không tiêu đề và không còn đúng trên dữ liệu mới. Bài học: nếu tắt Cohere thì mất lợi ở `no_project`, `price_range` và `two_step`; nếu giữ thì mất ở câu một dòng ngắn. Đề xuất: đo lại trên tài liệu thật trước khi quyết định, và cân nhắc chỉ rerank khi không có dự án nào được nêu tên (vì đó là chỗ nó có lợi). Cấu hình hiện tại **chưa bị đổi**. Phần "Kết hợp tiêu đề, lọc theo dự án, Cohere và tách câu" bên dưới cho thấy Cohere hết gây hại khi đi sau bộ lọc theo dự án.
@@ -337,11 +337,17 @@ Tách song song chỉ giúp một nửa: bước 2 ("vay 70% ân hạn đến kh
 
 Bộ tách chỉ nên kích hoạt khi câu không nêu dự án, và nên có điều kiện chặn thêm (câu hỏi có hai vế "và", "thì", hoặc hỏi hai thông tin khác loại) để không tốn một lần gọi LLM cho câu đơn giản.
 
-### Việc nên làm theo thứ tự lợi ích
+### Đã áp dụng vào production
 
-1. Truyền `resolved_project_ids` vào `retrieve(project_ids=...)` khi có từ hai dự án, và tách từng dự án rồi xen kẽ (`split`). Thay đổi nhỏ, lợi rõ ở câu so sánh.
-2. Sau bước 1, tắt `CHUNK_CONTEXT_HEADER_ENABLED` và giữ Cohere cho mọi câu. Đo lại trên tài liệu thật trước khi tắt hẳn, vì tiêu đề vẫn là lưới an toàn khi tài liệu chưa có `project_id` hoặc tên bị gõ sai.
-3. Thêm multi-hop cho câu không nêu dự án có hai vế, sau khi có khóa LLM hợp lệ để đo thật.
+1. **Nhiều dự án**: khi câu hỏi nêu từ hai đến ba dự án, `agent_pipeline._retrieve_documents` tìm riêng từng dự án (đã lọc `project_id`, kèm dự án con) bằng `rag_service.retrieve_per_project`, rồi xen kẽ kết quả để mỗi bên giữ đoạn tốt nhất của mình. Nhiều hơn ba dự án thì dùng một lần tìm lọc theo tất cả. Nếu bộ lọc không ra kết quả nào (tài liệu chưa gắn dự án) thì tìm mở như trước. Chạy hàm thật trên 8 câu `compare` cho 7/8 câu đủ cả hai bên, so với 5/8 khi tìm mở.
+2. **Tiêu đề chunk mặc định tắt** (`chunk_context_header_enabled = False`). Cohere vẫn bật (`RERANK_ENABLED=true`, `RERANK_PROVIDER=cohere` trong `render.yaml`), cho mọi câu.
+   - Collection đã có dữ liệu cần `scripts/reindex_documents.py` để bỏ tiêu đề khỏi vector. Hiện DB chưa có tài liệu nào nên chưa có gì để nạp lại.
+   - `scripts/eval_retrieval.py` vẫn mặc định bật tiêu đề (cờ `--no-header` để tắt) để các bảng ở trên so sánh được với nhau, khác với mặc định production.
+
+### Còn lại
+
+- Tách câu theo chuỗi (multi-hop) cho câu không nêu dự án có hai vế. Cần khóa LLM hợp lệ để đo thật, vì kết quả hiện tại dùng kế hoạch viết tay.
+- Đo lại cấu hình mới (lọc + Cohere, không tiêu đề) trên tài liệu thật, và với timeout Cohere 1,5 s của production.
 
 ## Hạn chế
 

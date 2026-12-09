@@ -288,6 +288,62 @@ def retrieve(
     return _select_context(focus_query or query, ranked, top_k=top_k)
 
 
+# A question naming more projects than this is searched in one filtered call instead of one per
+# project: each extra call costs an embedding, a Qdrant query and a rerank.
+SPLIT_MAX_PROJECTS = 3
+
+
+def _interleave(pools: list[list[dict]], top_k: int) -> list[dict]:
+    """Round-robin merge, dropping repeats, so every pool contributes its best hits first."""
+    merged: list[dict] = []
+    seen: set[tuple[object, str]] = set()
+    for rank in range(max((len(pool) for pool in pools), default=0)):
+        for pool in pools:
+            if rank >= len(pool):
+                continue
+            hit = pool[rank]
+            key = (hit.get("document_id"), str(hit.get("content", ""))[:80])
+            if key not in seen:
+                seen.add(key)
+                merged.append(hit)
+    return merged[:top_k]
+
+
+def retrieve_per_project(
+    query: str,
+    visibility: DocumentVisibility,
+    scopes: list[list[str]],
+    top_k: int = 5,
+    *,
+    focus_query: str | None = None,
+    excluded_project_ids: Iterable[str] | None = None,
+) -> list[dict]:
+    """One filtered retrieval per named project, merged so each project keeps its best hits.
+
+    A comparison ("so sánh giá The Beverly và The London") needs a passage from *each* side. One
+    search filtered to both projects can be filled by whichever side matches the wording better and
+    leave the other without a single hit; searching them separately and interleaving the results
+    cannot. `scopes` holds one list of project ids per named project (the project plus its
+    children), and each search asks for `ceil(top_k / n)` hits so the merge fills `top_k`.
+    """
+    if not scopes:
+        return []
+    per_project = -(-top_k // len(scopes))
+    pools = [
+        retrieve(
+            query,
+            visibility,
+            None,
+            per_project,
+            focus_query=focus_query,
+            project_ids=scope,
+            excluded_project_ids=excluded_project_ids,
+        )
+        for scope in scopes
+    ]
+    return _interleave(pools, top_k)
+
+
 def _visibility_condition(visibility: DocumentVisibility) -> models.Condition:
     """The second RBAC layer: guarding the route alone is not enough.
 
